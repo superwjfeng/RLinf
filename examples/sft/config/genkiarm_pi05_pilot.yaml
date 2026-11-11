@@ -1,0 +1,19 @@
+defaults:
+  - genkiarm_pi05_sft
+  - _self_
+runner:
+  logger:
+    experiment_name: pi05-genki-pilot-v1
+  max_steps: 200
+  save_interval: 200
+  genkiarm:
+    stage: pilot
+    baseline_eval: true
+    probe_interval: 100
+    full_validation_interval: 200
+    early_stop: false
+actor:
+  global_batch_size: 32
+  optim:
+    lr_warmup_steps: 100
+    total_training_steps: 200

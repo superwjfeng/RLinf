@@ -1,0 +1,81 @@
+defaults:
+  - model/pi0_5@actor.model          # π0.5（openpi；config_name 默认 pi05_libero：
+                                     # repack 键 image/wrist_image/state/actions/task
+                                     # 与 chess_sft 数据集完全一致，round-trip 已验）
+  - hybrid_engines/fsdp@actor.fsdp_config
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: 0-7                       # 卡号直接决定 MUSA_VISIBLE_DEVICES
+
+runner:
+  task_type: sft
+  logger:
+    log_path: "/root/workspace/chess_ckpt/chess_sft_fast4_run"
+    project_name: rlinf
+    experiment_name: "chess_pi05_sft"
+    logger_backends: ["tensorboard"]
+
+  max_epochs: -1
+  max_steps: 4000                    # fast4：合并 seg2 后 2746 eps / 1.154M 帧，
+                                     # 1 epoch ≈ 9.4k 步；从 fast3 热启只续训增量
+                                     # 分布（段 2 低空对位），0.43 epoch 量级
+  val_check_interval: -1             # 评估走 P0 闭环（post_train.sh）
+  save_interval: 4000                # 只存最终步（FSDP 重新物化 + optimizer 回 swap
+                                     # 的敏感路径曾导致非确定性挂起）
+
+data:
+  train_data_paths: "/root/workspace/chess_data/chess_sft_fast"
+  action_drop_small: 0.4
+
+actor:
+  group_name: "ActorGroup"
+  training_backend: "fsdp"
+  micro_batch_size: 4
+  global_batch_size: 128             # 8 卡 × micro 4 × 累积 4
+  seed: 0
+
+  model:
+    precision: null                  # openpi 固定：Gemma/SigLIP bf16 + 动作
+                                     # 专家 proj/norm fp32（数值敏感位，勿改）
+    model_path: "/root/workspace/chess_ckpt/chess_sft_fast3_run/chess_pi05_sft/checkpoints/global_step_8000"
+                                     # fast3 热启（已学会抓取/两段式骨架，只补段 2 低空对位）
+    num_action_chunks: 10
+    action_dim: 7
+    add_value_head: False
+    openpi:
+      config_name: "pi05_libero"
+      detach_critic_input: True
+    openpi_data:
+      norm_stats_path: "/root/workspace/chess_data/chess_sft_fast/norm_stats.json"
+                                     # merge_sft_dataset 从全量 parquet 重算（32 维 pad）
+
+  optim:
+    lr: 8.0e-6                       # fast3 续训用 1e-5；热启再降 20% 防旧技能遗忘
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    warmup_style: "cosine"
+    lr_warmup_steps: 100
+    total_training_steps: 4000
+
+  fsdp_config:
+    strategy: "fsdp"
+    sharding_strategy: "no_shard"
+    use_orig_params: False
+    gradient_checkpointing: False
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}

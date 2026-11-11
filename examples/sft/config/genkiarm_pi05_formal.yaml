@@ -1,0 +1,25 @@
+defaults:
+  - genkiarm_pi05_sft
+  - _self_
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: "0-7"
+
+runner:
+  logger:
+    experiment_name: pi05-genki-dense-v1
+  max_steps: 5734
+  val_check_interval: 500
+  save_interval: 500
+  genkiarm:
+    stage: formal
+    baseline_eval: true
+    probe_interval: 100
+    full_validation_interval: 500
+    early_stop: true
+actor:
+  global_batch_size: 32
+  optim:
+    lr_warmup_steps: 100
+    total_training_steps: 5734

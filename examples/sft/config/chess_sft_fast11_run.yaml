@@ -1,0 +1,73 @@
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: 0-7                       # 卡号直接决定 MUSA_VISIBLE_DEVICES
+
+runner:
+  task_type: sft
+  logger:
+    log_path: "/root/workspace/chess_ckpt/chess_sft_fast11_run"
+    project_name: rlinf
+    experiment_name: "chess_pi05_sft"
+    logger_backends: ["tensorboard"]
+
+  max_epochs: -1
+  # fast11 唯一变量 = 训练步数。P0.12 实测：8000 步 × bs128 = 102 万样本，
+  # 而数据集已 224 万帧 → fast10 只相当于 0.46 个 epoch；同一批数据上
+  # 「失败态专家全速 vs 模型 0.09」的行为差更像是没学会而非没数据。
+  # 24000 步 ≈ 1.37 epoch。
+  max_steps: 24000
+  val_check_interval: -1
+  save_interval: 24000               # 只存最终步（中途保存走 FSDP 重物化 +
+                                     # optimizer 回 swap 的敏感路径，曾非确定性挂起）
+data:
+  train_data_paths: "/root/workspace/chess_data/chess_sft_fast"
+  action_drop_small: 0.4
+  action_big_thresh: 0.25
+
+actor:
+  group_name: "ActorGroup"
+  training_backend: "fsdp"
+  micro_batch_size: 4
+  global_batch_size: 128             # 8 卡 × micro 4 × 累积 4
+  seed: 0
+
+  model:
+    precision: null                  # openpi 固定：Gemma/SigLIP bf16 + 动作专家 proj/norm fp32
+    model_path: "/root/workspace/chess_ckpt/chess_sft_fast10_run/chess_pi05_sft/checkpoints/global_step_8000"
+    num_action_chunks: 10
+    action_dim: 7
+    add_value_head: False
+    openpi:
+      config_name: "pi05_libero"
+      detach_critic_input: True
+    openpi_data:
+      norm_stats_path: "/root/workspace/chess_data/chess_sft_fast/norm_stats.json"
+
+  optim:
+    lr: 8.0e-6
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    warmup_style: "cosine"
+    lr_warmup_steps: 100
+    total_training_steps: 24000
+
+  fsdp_config:
+    strategy: "fsdp"
+    sharding_strategy: "no_shard"
+    use_orig_params: False
+    gradient_checkpointing: False
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}

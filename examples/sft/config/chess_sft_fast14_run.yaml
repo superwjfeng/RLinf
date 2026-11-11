@@ -1,0 +1,87 @@
+defaults:
+  - model/pi0_5@actor.model          # π0.5（openpi；config_name 默认 pi05_libero）
+  - hybrid_engines/fsdp@actor.fsdp_config
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: 0-7                       # 卡号直接决定 MUSA_VISIBLE_DEVICES
+
+runner:
+  task_type: sft
+  logger:
+    log_path: "/root/workspace/chess_ckpt/chess_sft_fast14_run"
+    project_name: rlinf
+    experiment_name: "chess_pi05_sft"
+    logger_backends: ["tensorboard"]
+
+  max_epochs: -1
+  # fast14 唯一变量 = 数据（+700 局 regrasp 增广并入主集），超参与 fast13 同口径。
+  # 依据 P0.24/P0.25：C1 close-escape 与 C2 lift-escape 在 fast12 上配对 delta
+  # 分别为 -6.9pt / +0.0pt（p=0.454 / 1.000），C2 的机制取证显示门能把 92.3% 的
+  # 卡死 move 从 z=0.832 抬到 0.940，但末帧又沉回 0.886、段 1 完成率反降
+  # 70%→58% ——「抬得起来、落不下去/合不拢」是技能缺失。训练集实测「深低位 +
+  # 开爪」仅 0.74%、「深低位 + 开爪 + 向上」约 1/5000 帧（真 OOD），故用
+  # ScriptedPlayer._insert_regrasp 显式示教「深度开爪 → 垂直抬回 hover →
+  # 回落 → 闭合」这一整段（--regrasp-frac 0.7，600 局）。
+  max_steps: 16000
+  val_check_interval: -1
+  save_interval: 16000                # 只存最终步（中途保存走 FSDP 重物化 +
+                                     # optimizer 回 swap 的敏感路径，曾非确定性挂起）
+
+data:
+  train_data_paths: "/root/workspace/chess_data/chess_sft_fast"
+  action_drop_small: 0.4             # 与 fast10 同口径
+  action_big_thresh: 0.25
+
+actor:
+  group_name: "ActorGroup"
+  training_backend: "fsdp"
+  micro_batch_size: 4
+  global_batch_size: 128             # 8 卡 × micro 4 × 累积 4
+  seed: 0
+
+  model:
+    precision: null                  # openpi 固定：Gemma/SigLIP bf16 + 动作专家
+                                     # proj/norm fp32（数值敏感位，勿改）
+    model_path: "/root/workspace/chess_ckpt/chess_sft_fast13_run/chess_pi05_sft/checkpoints/global_step_24000"
+                                     # fast12@8000 热启（数据/超参与 fast12 完全一致，
+                                     # 唯一变量 = 步数 8000 → 24000）
+    num_action_chunks: 10
+    action_dim: 7
+    add_value_head: False
+    openpi:
+      config_name: "pi05_libero"
+      detach_critic_input: True
+    openpi_data:
+      norm_stats_path: "/root/workspace/chess_data/chess_sft_fast/norm_stats.json"
+                                     # 与 fast10 同源（relabel 不改数值）
+
+  optim:
+    lr: 8.0e-6
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    warmup_style: "cosine"
+    lr_warmup_steps: 100
+    total_training_steps: 16000
+
+  fsdp_config:
+    strategy: "fsdp"
+    sharding_strategy: "no_shard"
+    use_orig_params: False
+    gradient_checkpointing: False
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}

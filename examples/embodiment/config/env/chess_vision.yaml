@@ -1,0 +1,26 @@
+env_type: chess
+# gym_id: 无（ChessEnv 自带单任务，不走 gym 注册表）
+
+# observation mode
+obs_mode: rgb
+image_key: images
+camera: both     # agentview + eye_in_hand（LIBERO 同款双相机）
+state_key: state
+render: false
+
+seed: 0
+total_num_envs: null
+group_size: 1
+
+auto_reset: True
+ignore_terminations: False
+max_steps_per_rollout_epoch: 256
+max_episode_steps: 1600   # v3.1 VCAP 准静态下降后 episode 实测 454-683 步
+                          # （near 绕行最坏 ~1100），旧值 400 会半路截断
+num_steps_wait: 15
+camera_heights: 256
+
+video_cfg:
+  save_video: True
+  info_on_video: True
+  video_base_dir: ${runner.logger.log_path}/video/train

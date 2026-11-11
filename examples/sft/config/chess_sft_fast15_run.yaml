@@ -1,0 +1,97 @@
+defaults:
+  - model/pi0_5@actor.model          # π0.5（openpi；下方 config_name 用 state 臂）
+  - hybrid_engines/fsdp@actor.fsdp_config
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: 0-7                       # 卡号直接决定 MUSA_VISIBLE_DEVICES
+
+runner:
+  task_type: sft
+  logger:
+    log_path: "/root/workspace/chess_ckpt/chess_sft_fast15_run"
+    project_name: rlinf
+    experiment_name: "chess_pi05_sft"
+    logger_backends: ["tensorboard"]
+
+  max_epochs: -1
+  # fast15 唯一变量 = **策略从 stateless 变成带 proprio**：
+  #   pi05_libero → pi05_libero_state（discrete_state_input=True），
+  #   把 state（eef xyz / axisangle / gripper qpos）离散化后拼进 prompt。
+  #   π0.5 的 state 唯一入口就是这条 prompt 串（pi05 分支 embed_suffix 不加
+  #   state token、AdaRMS 条件只有 time_emb），故权重零新增、可从 fast13@24000
+  #   热启；数据/超参/步数与 fast13 完全一致，可与 fast13 A 波直接配对。
+  # 依据（P0.27 + 持子段归因）：
+  #   · 干净棋盘 m0 也只有 69%，瓶颈是搬运技能本身而非中局 OOD；
+  #   · 持子段模型出速 0.7mm/步、对齐组 1.14mm/步，专家同态 5.25→12.44mm/步
+  #     随残差升速 —— 模型输出不随「到目标的残差」放大；
+  #   · stateless 策略只能从图像反推自身位姿，残差估计天然弱；proprio 直接给
+  #     eef xyz，是把「估计残差」变成「读取残差」的结构性修复。
+  # 配套 norm（norm_fast15）：state 的 mean/std 换成 (q01+q99)/2 与
+  #   (q99-q01)/2，使 256 档离散化覆盖 [-1,1]；z-score 下 xyz 有 24-80% 的帧
+  #   饱和成 0/255 两档（实测 54.7/31.2/51.2/78.0/79.8/25.1/36.7/23.8% →
+  #   quantile 2.0/2.1/3.1/1.8/2.1/2.2/1.7/1.6%）。
+  # actions 的 mean/std 一字未动（热启的动作归一化口径不变）。
+  max_steps: 24000
+  val_check_interval: -1
+  save_interval: 24000                # 只存最终步（中途保存走 FSDP 重物化 +
+                                     # optimizer 回 swap 的敏感路径，曾非确定性挂起）
+
+data:
+  train_data_paths: "/root/workspace/chess_data/chess_sft_fast"
+  action_drop_small: 0.4             # 与 fast13 同口径
+  action_big_thresh: 0.25
+
+actor:
+  group_name: "ActorGroup"
+  training_backend: "fsdp"
+  micro_batch_size: 4
+  global_batch_size: 128             # 8 卡 × micro 4 × 累积 4
+  seed: 0
+
+  model:
+    precision: null                  # openpi 固定：Gemma/SigLIP bf16 + 动作专家
+                                     # proj/norm fp32（数值敏感位，勿改）
+    model_path: "/root/workspace/chess_ckpt/chess_sft_fast13_run/chess_pi05_sft/checkpoints/global_step_24000"
+                                     # fast13@24000 热启（唯一变量 = 打开 state 通道）
+    num_action_chunks: 10
+    action_dim: 7
+    add_value_head: False
+    discrete_state_input: true       # 与 dataconfig 的 pi05_libero_state 对齐
+    openpi:
+      config_name: "pi05_libero_state"
+      detach_critic_input: True
+    openpi_data:
+      norm_stats_path: "/root/workspace/chess_data/norm_fast15/norm_stats.json"
+                                     # 仅 state 的 mean/std 换成 q01/q99 中点与
+                                     # 半极差；actions 与主集完全同源
+
+  optim:
+    lr: 8.0e-6
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    warmup_style: "cosine"
+    lr_warmup_steps: 100
+    total_training_steps: 24000
+
+  fsdp_config:
+    strategy: "fsdp"
+    sharding_strategy: "no_shard"
+    use_orig_params: False
+    gradient_checkpointing: False
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}

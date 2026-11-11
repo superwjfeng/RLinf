@@ -1,0 +1,29 @@
+defaults:
+  - genkiarm_pi05_formal
+  - _self_
+
+runner:
+  logger:
+    experiment_name: pi05-genki-lora-template
+
+actor:
+  model:
+    is_lora: true
+    lora_rank: 32
+
+    lora_target_modules:
+      - proj
+      - qkv
+      - fc1
+      - fc2
+      - q
+      - kv
+      - fc3
+      - out_proj
+      - q_proj
+      - k_proj
+      - v_proj
+      - o_proj
+      - gate_proj
+      - up_proj
+      - down_proj

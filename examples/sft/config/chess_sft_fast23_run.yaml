@@ -1,0 +1,175 @@
+# chess_sft_fast23_run — fast23（carry 双剂量 + **抓取探针升采样**）
+
+# ===== fast23（唯一增量 = 低带远场 recovery 注入 600 局 + empty_low_boost 3）=====
+# 依据（2026-10-31 01:40，fast15 n=80 失败 35 例按 trace 重切）：
+#   空手 23/35 = 66%（empty_lowmid_stall 6 + empty_other 12 + empty_deep 5）、
+#   持子 7（20%）、托盘冻结 5（14%）⇒ 主桶已从「持子」翻到「空手低位大残差」。
+# 剂量：`--lowfar-frac 1.0`（`_prepend_lowfar` 在首个 hover 前插 hover→descend 到
+#   z∈[0.870,0.900]，preroll 不录帧）+ `--recovery-low-frac 1.0`（每段 descend 前
+#   Z_MID 偏移横移）。
+#   冒烟 chess_sft_loz_smoke（12 局 seed 7931，saved 12/fail 0/timeout 0）：
+#   签名帧（空手 & z∈[0.865,0.935) & |a_xy|>0.10）55.1 帧/集、空集 0/12、
+#   最长连续 run 9~30、首帧 z0 落低带 10/12。
+# 全库基线（6633 集 / 2.83M 帧）：A(0.865-0.935 & axy>0.10) 8.16% / 34.8 帧每集、
+#   B(axy>0.25) 4.25%、C(0.870-0.905) 1.70% ⇒ 稀缺的不是签名本身而是「大残差
+#   5-18cm 的远场版本」，故掩码取 axy>0.25 + boost 3（约 12% 等效权重）。
+# 注：az_desc=99 关闭「下沉支」，只留横移支（同 fast19 教训：下沉支已被 place 系
+#   覆盖，混入会重复计权）。carry/probe 两个 boost 沿用 fast20；若走 fast22 路径
+#   （fast16 net<0 ⇒ carry 判负），开训前把 carry_low_boost 改 0。
+# 注：下方 fast20 继承段里「关掉 empty_low_boost」是 fast20 的历史说明；
+#   fast23 已把它重新打开并升级为 boost 3 + 宽窗口 0.865~0.935 + 只留横移支。
+#
+# 与 fast19 的唯一区别：关掉 empty_low_boost（P0.52 判定掩码带 0.850~0.910 对
+# 失败卡滞零富集 0.82×），改为 data.grasp_probe_boost 4 打**抓取高度带**
+# [0.815,0.880) 的「空手向上/横移」帧。其余超参/数据/norm 与 fast19 逐字同参。
+#
+# 依据（P0.51/P0.52）：fast15 n=80 失败 35 个里 49% 是空手从未抓起棋子；
+# 失败卡滞帧 60.4% 落在 z 0.810~0.850（富集 6.70×），xy 残差中位 12mm、
+# 关爪指令均值 0.08 ⇒ 卡在 DESCEND_TOL=1.2/GRASP_TOL=1.0 门限边界的死区，
+# 专家示教中不存在该状态（成功局 85.3% 残差≤5mm）⇒ 只能注入示教。
+# 探针相位（`_insert_grasp_probe`）：descend(off,0.865) → lift(off,HOVER_Z) →
+# hover(true xy,HOVER_Z) → 原 descend；冒烟签名帧 18.0 帧/局、空集 0/11。
+#
+# 掩码签名：空手(action[6]<=0) + z∈[0.815,0.880) + a_z>0.10（纯向上支）
+# + **前瞻门**（其后 90 帧内必须再次下降 a_z<-0.5）。
+# 2026-10-31 全库实测（2,749,394 帧）：无前瞻门命中 58,810 帧（2.14%，覆盖
+# 6,332/6,459 集=98%），但其中 99.6% 是**每局收尾抬离棋盘**的终末上升帧
+# （命中位置 p50=0.93、之后 90 帧内不再下降、升到 0.938 悬停即结束），并非
+# 要示教的「抓取高度逃逸→重新对位」；加前瞻门后同口径只剩 238 帧（0.009%），
+# 选择性从 1/5 提到近 100%。横移支命中 9.6% 的 descend 纠偏帧（精度过低），关闭。
+#
+# 剂量：探针 600 局 × ~18 帧/局 ≈ 10.8k 帧 ≈ 全库 0.39%；boost 2 只 +0.39%，
+# 与「占失败 49% 的最大桶」不匹配，故取 boost 4（+1.2%，约为 carry 剂量 1/3）。
+#
+# 开训前必须确认三件事：
+#   1) model_path warm 起点：按 fast16/fast17/fast18 判读结果改（当前占位）。
+#   2) 数据集已含探针 600 局（chain_probe600 的 READY fast20data）。
+#   3) norm_fast20 若重建，须在含探针局的最终数据集上重建（或沿用 norm_fast18：
+#      state/action 统计漂移实测 <1e-2，可直接复用）。
+#
+defaults:
+  - model/pi0_5@actor.model          # π0.5（openpi；下方 config_name 用 state 臂）
+  - hybrid_engines/fsdp@actor.fsdp_config
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: 0-7                       # 卡号直接决定 MUSA_VISIBLE_DEVICES
+
+runner:
+  task_type: sft
+  logger:
+    log_path: "/root/workspace/chess_ckpt/chess_sft_fast23_run"
+    project_name: rlinf
+    experiment_name: "chess_pi05_sft"
+    logger_backends: ["tensorboard"]
+
+  max_epochs: -1
+  # fast16 唯一变量 = **数据构成**：fast16 = fast15 全量 5240 局 + 450 局
+  # 「**持子**低位远场恢复」增广局（--carry-lowfar-frac 1.0 --lowfar-frac 0）。
+  #   依据（P0.38/P0.40 修正后）：160 move 的失败分布全部落在**持子搬运段**
+  #   （victim_not_in_tray_xy 34 / attacker_far 31 / still_held 6），而原来的
+  #   `_prepend_lowfar` 注入发生在**空手 approach** 相位，对持子态零覆盖。
+  #   新版 `_insert_carry_lowfar` 在每个「持子升到 HOVER_Z」的 lift 之后插入一个
+  #   同 xy、z∈[0.870,0.900] 的 transit 相位（不入帧），让紧随其后的 carry
+  #   hover 相位首帧即「持子 + 低位 + 远场」，标签 = 专家饱和对角拉回。
+  #   剂量事实：基库同签名帧仅 3,852 / 2.25M（z 带 [0.865,0.905) 内还有 ~12.5 万
+  #   「持子 + 小动作」竞争帧，来自盒口对位下降），450 局再补 ~2,500 帧；
+  #   `carry_low_boost: 6` 把该模态总剂量提到 ~1.9 万帧（带内占比 ~13%）。
+  # 其余（state 通道 / 超参 / norm 口径 / 网络）与 fast15 逐字同参：
+  #   从 fast15@24000 热启，24000 步第二个余弦周期（与 fast15 同预算 = 1 个 epoch），可与 fast15 A 波配对。
+  max_steps: 24000
+  val_check_interval: -1
+  save_interval: 24000                # 只存最终步（中途保存走 FSDP 重物化 +
+                                     # optimizer 回 swap 的敏感路径，曾非确定性挂起）
+
+data:
+  train_data_paths: "/root/workspace/chess_data/chess_sft_fast16"
+  action_drop_small: 0.4             # 与 fast13 同口径
+  action_big_thresh: 0.25
+  # ---- 持子低位远场帧升采样（P0.40；1 = 关闭）----
+  # 签名：持子(action[6]>0) + eef z∈[z_lo,z_hi) + |a_xy|>axy + a_z>az
+  carry_low_boost: 6
+  carry_low_z_lo: 0.860
+  carry_low_z_hi: 0.935
+  carry_low_axy: 0.4
+  carry_low_az: 0.15
+  # v2 掩码口径：|a_z| <= 0.15 的「低空真实横移」帧也并入升采样集
+  # （与 v1 的 a_z>0.15 取并集）；0 = 关（回退 v1 口径）。
+  carry_low_az_abs: 0.15
+  # ---- 抓取探针**整局**升采样（P0.52 定稿；1 = 关闭）----
+  # 判据（每局一次）：存在相邻帧 z[i] 在 [z_lo,z_hi) 且 a_z[i]<0、a_z[i+1]>rise_az
+  # 且 a[i+1,6]>0（关爪抬起，排除 release 后抬起）
+  # ⇒ 「下沉在探针高度中止、下一帧转为快速上升」，命中则整局所有帧重复加权。
+  # 2026-10-31 实测：探针冒烟 11 局 1.55 周期/局（空集 0/11、abort_z p50=0.871）；
+  # 当前库命中 3.05% 帧，全部来自旧 recovery 注入批（id 5368~5794，195 局、
+  # abort 位置 p50=0.32 在任务中段）——同为「中止-重对位」示教，可一并加权；
+  # 末 300 局基线 0/300 ⇒ 近乎零误判。探针 600 局 ≈ 25 万帧 ≈ 全库 7.8%，
+  # boost 2 ⇒ 提到 ~15%（对应「空手未抓取」占失败 49% 的最大桶）。
+  # 帧级口径已废弃：探针逃逸上升仅 1~2 帧且该段 action[6]=+1（close 后抬起），
+  # 「空手+向上」筛不到它；旧口径命中的 99.6% 是每局收尾抬离帧。
+  grasp_probe_boost: 2
+  grasp_probe_z_lo: 0.855
+  grasp_probe_z_hi: 0.885
+  grasp_probe_rise_az: 0.5
+  # ---- 空手低中带远场「会走」升采样（fast23 唯一新增；0 = 关闭）----
+  # 签名：空手(action[6]<=0) & eef z∈[z_lo,z_hi) & |a_xy|>axy
+  # （az_desc=99 关掉下沉支，只留横移支）；与 carry/probe 掩码独立叠加。
+  empty_low_boost: 3
+  empty_low_z_lo: 0.865
+  empty_low_z_hi: 0.935
+  empty_low_axy: 0.15
+  empty_low_az_desc: 99
+
+actor:
+  group_name: "ActorGroup"
+  training_backend: "fsdp"
+  micro_batch_size: 4
+  global_batch_size: 128             # 8 卡 × micro 4 × 累积 4
+  seed: 0
+
+  model:
+    precision: null                  # openpi 固定：Gemma/SigLIP bf16 + 动作专家
+                                     # proj/norm fp32（数值敏感位，勿改）
+    model_path: "/root/workspace/chess_ckpt/chess_sft_fast20_run/chess_pi05_sft/checkpoints/global_step_24000"
+                                     # 占位 = fast20@24000；开训前按 fast20/fast22 判读改（net>=0 用 fast20，否则 fast22）
+    num_action_chunks: 10
+    action_dim: 7
+    add_value_head: False
+    discrete_state_input: true       # 与 dataconfig 的 pi05_libero_state 对齐
+    openpi:
+      config_name: "pi05_libero_state"
+      detach_critic_input: True
+    openpi_data:
+      norm_stats_path: "/root/workspace/chess_data/norm_fast23/norm_stats.json"
+                                     # 仅 state 的 mean/std 换成 q01/q99 中点与
+                                     # 半极差；actions 与主集完全同源
+
+  optim:
+    lr: 8.0e-6
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    warmup_style: "cosine"
+    lr_warmup_steps: 100
+    total_training_steps: 24000
+
+  fsdp_config:
+    strategy: "fsdp"
+    sharding_strategy: "no_shard"
+    use_orig_params: False
+    gradient_checkpointing: False
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}

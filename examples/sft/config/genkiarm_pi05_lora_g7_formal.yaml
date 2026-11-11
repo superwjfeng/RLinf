@@ -1,0 +1,29 @@
+defaults:
+  - genkiarm_pi05_lora
+  - _self_
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: "0-6"
+
+runner:
+  logger:
+    experiment_name: pi05-genki-lora-g7-formal-template
+  max_steps: 6000
+  val_check_interval: 500
+  save_interval: 500
+  resume_dir: null
+  genkiarm:
+    stage: formal
+    baseline_eval: true
+    probe_interval: 100
+    full_validation_interval: 500
+    early_stop: true
+    resume_source_run: null
+
+actor:
+  global_batch_size: 28
+  optim:
+    lr_warmup_steps: 100
+    total_training_steps: 6000

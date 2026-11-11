@@ -1,0 +1,85 @@
+defaults:
+  - model/pi0_5@actor.model          # π0.5（openpi；config_name 默认 pi05_libero）
+  - hybrid_engines/fsdp@actor.fsdp_config
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: 0-7                       # 卡号直接决定 MUSA_VISIBLE_DEVICES
+
+runner:
+  task_type: sft
+  logger:
+    log_path: "/root/workspace/chess_ckpt/chess_sft_fast10_run"
+    project_name: rlinf
+    experiment_name: "chess_pi05_sft"
+    logger_backends: ["tensorboard"]
+
+  max_epochs: -1
+  max_steps: 8000                    # 与 fast7/fast8 同步数（隔离变量：唯一差异 = 数据）
+  val_check_interval: -1             # 评估走 P0 闭环（post_train.sh）
+  save_interval: 8000                # 只存最终步（FSDP 重新物化 + optimizer 回 swap
+                                     # 的敏感路径曾导致非确定性挂起）
+
+data:
+  train_data_paths: "/root/workspace/chess_data/chess_sft_fast"
+                                     # 已 --append boost4：capture_frac 1.0、
+                                     # place_recovery spread 3.5cm→7cm（示教收 7cm 级
+                                     # 持子横移残差——fast9 失败局实测残差 6-11cm，
+                                     # 旧数据只覆盖 ≤3.5cm）、低空精调收窄到 1.2cm
+                                     # （回归「xy 精调只在 hover 做」结论）
+  action_drop_small: 0.4             # 回到 fast7 口径：fast8 的 0.7 未观察到收益
+  action_big_thresh: 0.25
+
+actor:
+  group_name: "ActorGroup"
+  training_backend: "fsdp"
+  micro_batch_size: 4
+  global_batch_size: 128             # 8 卡 × micro 4 × 累积 4
+  seed: 0
+
+  model:
+    precision: null                  # openpi 固定：Gemma/SigLIP bf16 + 动作专家
+                                     # proj/norm fp32（数值敏感位，勿改）
+    model_path: "/root/workspace/chess_ckpt/chess_sft_fast9_run/chess_pi05_sft/checkpoints/global_step_8000"
+                                     # fast8 热启（fast8 = fast7@8000 + drop_small 0.7，
+                                     # 8000 步；drop 变量已验证无效，回到 0.4 后
+                                     # 唯一变量 = 偏态补录数据）
+    num_action_chunks: 10
+    action_dim: 7
+    add_value_head: False
+    openpi:
+      config_name: "pi05_libero"
+      detach_critic_input: True
+    openpi_data:
+      norm_stats_path: "/root/workspace/chess_data/chess_sft_fast/norm_stats.json"
+                                     # 必须用 merge 后从全量 parquet 重算的版本
+
+  optim:
+    lr: 8.0e-6
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    warmup_style: "cosine"
+    lr_warmup_steps: 100
+    total_training_steps: 8000
+
+  fsdp_config:
+    strategy: "fsdp"
+    sharding_strategy: "no_shard"
+    use_orig_params: False
+    gradient_checkpointing: False
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}

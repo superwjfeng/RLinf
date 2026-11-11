@@ -1,0 +1,100 @@
+defaults:
+  - model/pi0_5@actor.model          # π0.5（openpi；下方 config_name 用 state 臂）
+  - hybrid_engines/fsdp@actor.fsdp_config
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: 0-7                       # 卡号直接决定 MUSA_VISIBLE_DEVICES
+
+runner:
+  task_type: sft
+  logger:
+    log_path: "/root/workspace/chess_ckpt/chess_sft_fast16_run"
+    project_name: rlinf
+    experiment_name: "chess_pi05_sft"
+    logger_backends: ["tensorboard"]
+
+  max_epochs: -1
+  # fast16 唯一变量 = **数据构成**：fast16 = fast15 全量 5240 局 + 450 局
+  # 「**持子**低位远场恢复」增广局（--carry-lowfar-frac 1.0 --lowfar-frac 0）。
+  #   依据（P0.38/P0.40 修正后）：160 move 的失败分布全部落在**持子搬运段**
+  #   （victim_not_in_tray_xy 34 / attacker_far 31 / still_held 6），而原来的
+  #   `_prepend_lowfar` 注入发生在**空手 approach** 相位，对持子态零覆盖。
+  #   新版 `_insert_carry_lowfar` 在每个「持子升到 HOVER_Z」的 lift 之后插入一个
+  #   同 xy、z∈[0.870,0.900] 的 transit 相位（不入帧），让紧随其后的 carry
+  #   hover 相位首帧即「持子 + 低位 + 远场」，标签 = 专家饱和对角拉回。
+  #   剂量事实：基库同签名帧仅 3,852 / 2.25M（z 带 [0.865,0.905) 内还有 ~12.5 万
+  #   「持子 + 小动作」竞争帧，来自盒口对位下降），450 局再补 ~2,500 帧；
+  #   `carry_low_boost: 3` 把该模态总剂量提到 ~1.9 万帧（带内占比 ~13%）。
+  # 其余（state 通道 / 超参 / norm 口径 / 网络）与 fast15 逐字同参：
+  #   从 fast15@24000 热启，24000 步第二个余弦周期（与 fast15 同预算 = 1 个 epoch），可与 fast15 A 波配对。
+  max_steps: 24000
+  val_check_interval: -1
+  save_interval: 24000                # 只存最终步（中途保存走 FSDP 重物化 +
+                                     # optimizer 回 swap 的敏感路径，曾非确定性挂起）
+
+data:
+  train_data_paths: "/root/workspace/chess_data/chess_sft_fast16"
+  action_drop_small: 0.4             # 与 fast13 同口径
+  action_big_thresh: 0.25
+  # ---- 持子低位远场帧升采样（P0.40；1 = 关闭）----
+  # 签名：持子(action[6]>0) + eef z∈[z_lo,z_hi) + |a_xy|>axy + a_z>az
+  carry_low_boost: 3
+  carry_low_z_lo: 0.865
+  carry_low_z_hi: 0.905
+  carry_low_axy: 0.4
+  carry_low_az: 0.15
+
+actor:
+  group_name: "ActorGroup"
+  training_backend: "fsdp"
+  micro_batch_size: 4
+  global_batch_size: 128             # 8 卡 × micro 4 × 累积 4
+  seed: 0
+
+  model:
+    precision: null                  # openpi 固定：Gemma/SigLIP bf16 + 动作专家
+                                     # proj/norm fp32（数值敏感位，勿改）
+    model_path: "/root/workspace/chess_ckpt/chess_sft_fast15_run/chess_pi05_sft/checkpoints/global_step_24000"
+                                     # fast13@24000 热启（唯一变量 = 打开 state 通道）
+    num_action_chunks: 10
+    action_dim: 7
+    add_value_head: False
+    discrete_state_input: true       # 与 dataconfig 的 pi05_libero_state 对齐
+    openpi:
+      config_name: "pi05_libero_state"
+      detach_critic_input: True
+    openpi_data:
+      norm_stats_path: "/root/workspace/chess_data/norm_fast16/norm_stats.json"
+                                     # 仅 state 的 mean/std 换成 q01/q99 中点与
+                                     # 半极差；actions 与主集完全同源
+
+  optim:
+    lr: 8.0e-6
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    warmup_style: "cosine"
+    lr_warmup_steps: 100
+    total_training_steps: 24000
+
+  fsdp_config:
+    strategy: "fsdp"
+    sharding_strategy: "no_shard"
+    use_orig_params: False
+    gradient_checkpointing: False
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}

@@ -1,0 +1,96 @@
+defaults:
+  - model/pi0_5@actor.model          # π0.5（openpi；config_name 默认 pi05_libero：
+                                     # repack 键 image/wrist_image/state/actions/task
+                                     # 与 chess_sft_p0 数据集完全一致，round-trip 已验）
+  - hybrid_engines/fsdp@actor.fsdp_config
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: 0-1                       # 卡号直接决定 MUSA_VISIBLE_DEVICES
+                                     # （musa_gpu.get_accelerator_env_var；
+                                     # CUDA_VISIBLE_DEVICES 对 torch_musa 无效）
+                                     # 试跑覆盖为 actor: 0-1（2 卡）
+
+runner:
+  task_type: sft
+  logger:
+    log_path: "/root/workspace/chess_data/chess_sft_boost_trial"
+    project_name: rlinf
+    experiment_name: "chess_pi05_sft"
+    logger_backends: ["tensorboard"]
+
+  max_epochs: -1
+  max_steps: 2000                    # 1.065M 帧 / global 128 ≈ 8.3k 步/epoch，
+                                     # 8000 ≈ 1 epoch（LIBERO-SFT 起点已有抓放先验，
+                                     # 窄域微调 1 epoch 量级）
+  val_check_interval: -1             # 评估走 P0 第 6 步闭环（独立脚本）
+  save_interval: 2000
+
+data:
+  train_data_paths: "/root/workspace/chess_data/chess_sft_p0"
+  action_boost_target: 0.30     # 大动作帧过采样（P0.6 众数坍缩修复：transit/lift
+                               # 窗口占比 14.6% → 33.9%，W=3）
+
+actor:
+  group_name: "ActorGroup"
+  training_backend: "fsdp"
+  micro_batch_size: 4
+  global_batch_size: 128             # 8 卡 × micro 4 × 累积 4
+  seed: 0
+
+  model:
+    precision: null                  # openpi 固定：Gemma/SigLIP bf16 + 动作专家
+                                     # proj/norm 层 fp32（数值敏感位保护，勿改）
+    model_path: "/root/workspace/RLinf-Pi05-LIBERO-SFT"   # π0.5 LIBERO-SFT 起点
+                                     # （EE 抓放先验 + 同款 32 维 subset 约定）
+    num_action_chunks: 10            # = pi05_libero action_horizon（校验项）
+    action_dim: 7                    # OSC_POSE 6 + gripper 1
+    add_value_head: False
+    openpi:
+      config_name: "pi05_libero"     # transform 管线（LiberoInputs：7→32 pad +
+                                     # q01/q99 归一 + 双图 224 resize + prompt 200）
+      detach_critic_input: True
+    openpi_data:
+      # norm_stats 显式指向 chess 新算（get_openpi_config 的 data_kwargs 通道：
+      # 文件路径 → assets_dir=/root/workspace + asset_id=chess_sft_p0，覆盖
+      # model_path 内的 LIBERO stats——不覆盖会用错归一化参数，静默劣化）
+      norm_stats_path: "/root/workspace/chess_data/chess_sft_p0/norm_stats.json"
+
+  optim:
+    lr: 1.0e-5                       # LIBERO-SFT 全量训用 2.5e-5；此处窄域续训
+                                     # （1390 eps 单任务族）取 40%，防动作专家漂移
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    warmup_style: "cosine"
+    lr_warmup_steps: 200
+    total_training_steps: 8000       # for lr scheduler cosine decay
+
+  fsdp_config:
+    # 真因（trial2-6 + 双最小复现定位）：openpi gemma 双流 forward 的
+    # compute_layer_complete 闭包绕过 module __call__ 直接访问
+    # layer.self_attn.q_proj 等子模块 → FSDP per-module unshard hook 永不触发。
+    # 修复 = no_shard + fsdp_model_manager.wrap 后强制物化 patch（118 handles
+    # _use_unsharded_views(as_params=True)，2 卡复现 forward/backward/step 全通）
+    # + create_device_mesh 显式 mccl（默认解析落 gloo，ce_comm 拒绝）。
+    # auto-wrap 保持默认（no_split_names 顶层 fp32 proj 独立单元 +
+    # GemmaRMSNorm/SiglipVisionEmbeddings fp32 单元 → 每单元 dtype 一致）
+    strategy: "fsdp"
+    sharding_strategy: "no_shard"
+    use_orig_params: False
+    gradient_checkpointing: False    # openpi 不支持，勿改（gemma forcing 补丁已删）
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}
