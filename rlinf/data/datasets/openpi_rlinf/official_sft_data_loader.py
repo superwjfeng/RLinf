@@ -40,12 +40,13 @@ def _align_mask(mask: Any, n: int) -> Any:
     if len(mask) > n:
         return mask[:n]
     out = np.zeros(n, dtype=bool)
-    out[:len(mask)] = mask
+    out[: len(mask)] = mask
     return out
 
 
-def _build_action_frame_weights(dataset_root: str, horizon: int,
-                                big_thresh: float = 0.5) -> Any:
+def _build_action_frame_weights(
+    dataset_root: str, horizon: int, big_thresh: float = 0.5
+) -> Any:
     """读全量 parquet actions → 每帧是否「大动作相关」（chunk 窗口对齐）。
 
     帧 t 的监督目标是 action chunk [t, t+horizon)（episode 内截断），
@@ -64,10 +65,14 @@ def _build_action_frame_weights(dataset_root: str, horizon: int,
     acts = []
     for f in files:
         acts.extend(pq.read_table(f, columns=["actions"]).column("actions").to_pylist())
-    A = np.asarray(acts, dtype=np.float64)          # (N, 7)
+    A = np.asarray(acts, dtype=np.float64)  # (N, 7)
     del acts
-    big = (np.abs(A[:, 0]) > big_thresh) | (np.abs(A[:, 1]) > big_thresh) \
-        | (np.abs(A[:, 2]) > big_thresh) | (np.abs(A[:, 5]) > big_thresh)
+    big = (
+        (np.abs(A[:, 0]) > big_thresh)
+        | (np.abs(A[:, 1]) > big_thresh)
+        | (np.abs(A[:, 2]) > big_thresh)
+        | (np.abs(A[:, 5]) > big_thresh)
+    )
     # chunk 窗口 any（episode 边界内）：滑动窗最大值，逐 episode 处理
     win = np.zeros(len(A), dtype=bool)
     start = 0
@@ -77,17 +82,22 @@ def _build_action_frame_weights(dataset_root: str, horizon: int,
         c = np.concatenate([[0], np.cumsum(big[start:e])])
         k = min(horizon, ln)
         # c[t+k]-c[t] > 0 ⇔ 窗口内有 big（窗口右端不越过 episode 末尾）
-        win[start:e - k + 1] = (c[k:] - c[:-k]) > 0
+        win[start : e - k + 1] = (c[k:] - c[:-k]) > 0
         if k < ln:
             # 末尾不足 h 的帧：窗口到 episode 末尾（t = ln-k+1 .. ln-1）
-            win[e - k + 1:e] = (c[ln] - c[ln - k + 1:ln]) > 0
+            win[e - k + 1 : e] = (c[ln] - c[ln - k + 1 : ln]) > 0
         start = e
     return win
 
 
-def _build_carry_low_mask(dataset_root: str, z_lo: float, z_hi: float,
-                          axy_min: float, az_min: float,
-                          az_abs_max: float = 0.0) -> Any:
+def _build_carry_low_mask(
+    dataset_root: str,
+    z_lo: float,
+    z_hi: float,
+    axy_min: float,
+    az_min: float,
+    az_abs_max: float = 0.0,
+) -> Any:
     """持子低位远场帧掩码（carry-lowfar 剂量控制，见实施文档 P0.40）。
 
     签名（全部可从 parquet 读，无需重新采样）：持子（`actions[:,6] > 0`）+
@@ -113,10 +123,11 @@ def _build_carry_low_mask(dataset_root: str, z_lo: float, z_hi: float,
         try:
             z = pc.list_element(st, 2).to_numpy(zero_copy_only=False)
             z = np.asarray(z, dtype=np.float64)
-        except Exception:                        # FixedSizeList / 旧 pyarrow 回退
-            fl = np.asarray(st.flatten().to_numpy(zero_copy_only=False),
-                            dtype=np.float64)
-            z = fl[2::max(len(fl) // max(len(a), 1), 1)]
+        except Exception:  # FixedSizeList / 旧 pyarrow 回退
+            fl = np.asarray(
+                st.flatten().to_numpy(zero_copy_only=False), dtype=np.float64
+            )
+            z = fl[2 :: max(len(fl) // max(len(a), 1), 1)]
         zs.append(z)
         hs.append(a[:, 6] > 0)
         xs.append(np.hypot(a[:, 0], a[:, 1]))
@@ -133,8 +144,9 @@ def _build_carry_low_mask(dataset_root: str, z_lo: float, z_hi: float,
     return base & (az > az_min)
 
 
-def _build_grasp_probe_mask(dataset_root: str, z_lo: float, z_hi: float,
-                            rise_az: float = 0.5, from_hit: int = 1) -> Any:
+def _build_grasp_probe_mask(
+    dataset_root: str, z_lo: float, z_hi: float, rise_az: float = 0.5, from_hit: int = 1
+) -> Any:
     """抓取探针**整局**掩码（episode-level 剂量控制，P0.52 定稿口径）。
 
     判据（每局一次判定）：存在相邻两帧满足
@@ -162,23 +174,30 @@ def _build_grasp_probe_mask(dataset_root: str, z_lo: float, z_hi: float,
     out = []
     for f in files:
         t = pq.read_table(f, columns=["state", "actions"])
-        a = np.asarray(t.column("actions").combine_chunks().to_pylist(),
-                       dtype=np.float64)
+        a = np.asarray(
+            t.column("actions").combine_chunks().to_pylist(), dtype=np.float64
+        )
         st = t.column("state").combine_chunks()
         try:
-            z = np.asarray(pc.list_element(st, 2).to_numpy(zero_copy_only=False),
-                           dtype=np.float64)
-        except Exception:                        # FixedSizeList / 旧 pyarrow 回退
-            fl = np.asarray(st.flatten().to_numpy(zero_copy_only=False),
-                            dtype=np.float64)
-            z = fl[2::max(len(fl) // max(len(a), 1), 1)]
+            z = np.asarray(
+                pc.list_element(st, 2).to_numpy(zero_copy_only=False), dtype=np.float64
+            )
+        except Exception:  # FixedSizeList / 旧 pyarrow 回退
+            fl = np.asarray(
+                st.flatten().to_numpy(zero_copy_only=False), dtype=np.float64
+            )
+            z = fl[2 :: max(len(fl) // max(len(a), 1), 1)]
         n = len(a)
         if n > 1:
             # 回升帧还须「关爪」（a[1:,6] > 0）：探针逃逸 = close 后抬起；
             # 据 release 后抬起（g=-1）实测会多选 3.7%→3.0% 的低位放置局
-            ab = ((a[:-1, 2] < 0.0) & (a[1:, 2] > abs(rise_az))
-                  & (z[:-1] >= z_lo) & (z[:-1] < z_hi)
-                  & (a[1:, 6] > 0))
+            ab = (
+                (a[:-1, 2] < 0.0)
+                & (a[1:, 2] > abs(rise_az))
+                & (z[:-1] >= z_lo)
+                & (z[:-1] < z_hi)
+                & (a[1:, 6] > 0)
+            )
             if from_hit > 1:
                 # 段条件化探针（P0.5x）：只把**第 from_hit 次探针命中及其后**的帧
                 # 计入重复。fast24 实证（整局 boost=2，net -4）：探针把「下沉中止→
@@ -188,7 +207,7 @@ def _build_grasp_probe_mask(dataset_root: str, z_lo: float, z_hi: float,
                 hits = np.flatnonzero(ab)
                 m = np.zeros(n, dtype=bool)
                 if hits.size >= from_hit:
-                    m[int(hits[from_hit - 1]):] = True
+                    m[int(hits[from_hit - 1]) :] = True
                 out.append(m)
                 continue
             is_probe_ep = bool(ab.any())
@@ -198,8 +217,9 @@ def _build_grasp_probe_mask(dataset_root: str, z_lo: float, z_hi: float,
     return np.concatenate(out) if out else np.zeros(0, dtype=bool)
 
 
-def _build_empty_low_mask(dataset_root: str, z_lo: float, z_hi: float,
-                          axy_min: float, az_desc: float = 0.15) -> Any:
+def _build_empty_low_mask(
+    dataset_root: str, z_lo: float, z_hi: float, axy_min: float, az_desc: float = 0.15
+) -> Any:
     """空手低空精调帧掩码（empty-low 剂量控制，见实施文档 P0.51）。
 
     签名（全部从 parquet 读）：空手（`actions[:,6] <= 0`）+ eef 高度在
@@ -227,12 +247,13 @@ def _build_empty_low_mask(dataset_root: str, z_lo: float, z_hi: float,
         try:
             z = pc.list_element(st, 2).to_numpy(zero_copy_only=False)
             z = np.asarray(z, dtype=np.float64)
-        except Exception:                        # FixedSizeList / 旧 pyarrow 回退
-            fl = np.asarray(st.flatten().to_numpy(zero_copy_only=False),
-                            dtype=np.float64)
-            z = fl[2::max(len(fl) // max(len(a), 1), 1)]
+        except Exception:  # FixedSizeList / 旧 pyarrow 回退
+            fl = np.asarray(
+                st.flatten().to_numpy(zero_copy_only=False), dtype=np.float64
+            )
+            z = fl[2 :: max(len(fl) // max(len(a), 1), 1)]
         zs.append(z)
-        es.append(~(a[:, 6] > 0))                # 空手
+        es.append(~(a[:, 6] > 0))  # 空手
         xs.append(np.hypot(a[:, 0], a[:, 1]))
         zz.append(a[:, 2])
     z = np.concatenate(zs) if zs else np.zeros(0)
@@ -243,8 +264,9 @@ def _build_empty_low_mask(dataset_root: str, z_lo: float, z_hi: float,
     return inband & ((axy > axy_min) | (az < -abs(az_desc)))
 
 
-def _build_task_contains_mask(dataset_root: str, contains: str,
-                              min_index: int = 0) -> Any:
+def _build_task_contains_mask(
+    dataset_root: str, contains: str, min_index: int = 0
+) -> Any:
     """按「任务文本包含子串 + task_index 下限」构建整局帧掩码。
 
     用途（2026-10-31 新增）：宽口径自然吃子数据臂的剂量控制。fast16 的
@@ -269,8 +291,11 @@ def _build_task_contains_mask(dataset_root: str, contains: str,
     files = sorted(glob.glob(f"{dataset_root}/data/**/*.parquet", recursive=True))
     parts = []
     for f in files:
-        ti = pq.read_table(f, columns=["task_index"]).column(
-            "task_index").to_numpy(zero_copy_only=False)
+        ti = (
+            pq.read_table(f, columns=["task_index"])
+            .column("task_index")
+            .to_numpy(zero_copy_only=False)
+        )
         if keys.size:
             parts.append(np.isin(ti.astype(np.int64), keys))
         else:
@@ -306,8 +331,11 @@ def _build_task_exact_mask(dataset_root: str, task_texts) -> Any:
     files = sorted(glob.glob(f"{dataset_root}/data/**/*.parquet", recursive=True))
     parts = []
     for f in files:
-        ti = pq.read_table(f, columns=["task_index"]).column(
-            "task_index").to_numpy(zero_copy_only=False)
+        ti = (
+            pq.read_table(f, columns=["task_index"])
+            .column("task_index")
+            .to_numpy(zero_copy_only=False)
+        )
         if keys.size:
             parts.append(np.isin(ti.astype(np.int64), keys))
         else:
@@ -315,8 +343,9 @@ def _build_task_exact_mask(dataset_root: str, task_texts) -> Any:
     return np.concatenate(parts) if parts else np.zeros(0, dtype=bool)
 
 
-def _apply_action_frame_oversampling(cfg: Any, data_loader: Any,
-                                     data_paths: Any, horizon: int) -> Any:
+def _apply_action_frame_oversampling(
+    cfg: Any, data_loader: Any, data_paths: Any, horizon: int
+) -> Any:
     """小动作帧降采样 + 大动作帧可选升采样（chess P0.6 众数坍缩修复）。
 
     背景（诊断链全记录见实施文档第 5 步）：chess 数据 descend+place+hold
@@ -348,13 +377,21 @@ def _apply_action_frame_oversampling(cfg: Any, data_loader: Any,
     # natural_cap_boost：**新增自然吃子任务**（task_index>=min_index 且文本
     # 含 contains）的整局重复倍数（1=关闭）。宽口径数据臂剂量控制。
     boost_n = float(OmegaConf.select(cfg, "data.natural_cap_boost", default=0) or 0)
-    nat_contains = str(OmegaConf.select(cfg, "data.natural_cap_contains",
-                                        default="to the tray, then"))
-    nat_min = int(OmegaConf.select(cfg, "data.natural_cap_min_task_index",
-                                   default=0) or 0)
-    if (not (0 < drop_small < 1) and not (0 < target < 1)
-            and not (boost > 1) and not (boost_e > 1) and not (boost_p > 1)
-            and not (boost_o > 1) and not (boost_n > 1)):
+    nat_contains = str(
+        OmegaConf.select(cfg, "data.natural_cap_contains", default="to the tray, then")
+    )
+    nat_min = int(
+        OmegaConf.select(cfg, "data.natural_cap_min_task_index", default=0) or 0
+    )
+    if (
+        not (0 < drop_small < 1)
+        and not (0 < target < 1)
+        and not (boost > 1)
+        and not (boost_e > 1)
+        and not (boost_p > 1)
+        and not (boost_o > 1)
+        and not (boost_n > 1)
+    ):
         return data_loader
     import logging
     import os
@@ -381,8 +418,12 @@ def _apply_action_frame_oversampling(cfg: Any, data_loader: Any,
         parts.append(idx[~win & keep_small])
         logging.info(
             "[action_boost] 小动作帧降采样 drop=%.0f%% (big_thresh=%.2f)：大动作"
-            "窗口占比 q=%.1f%% → %.1f%%", 100 * drop_small, big_th, 100 * q,
-            100 * q / (q + (1 - q) * (1 - drop_small)))
+            "窗口占比 q=%.1f%% → %.1f%%",
+            100 * drop_small,
+            big_th,
+            100 * q,
+            100 * q / (q + (1 - q) * (1 - drop_small)),
+        )
     else:
         parts.append(idx[~win])
     if 0 < target < 1 and 0 < q < target:
@@ -396,105 +437,142 @@ def _apply_action_frame_oversampling(cfg: Any, data_loader: Any,
         z_hi = float(OmegaConf.select(cfg, "data.carry_low_z_hi", default=0.905))
         axy_m = float(OmegaConf.select(cfg, "data.carry_low_axy", default=0.4))
         az_m = float(OmegaConf.select(cfg, "data.carry_low_az", default=0.15))
-        az_abs = float(OmegaConf.select(cfg, "data.carry_low_az_abs",
-                                      default=0.0) or 0.0)
-        cl = _build_carry_low_mask(dataset_root, z_lo, z_hi, axy_m, az_m,
-                                   az_abs)
+        az_abs = float(
+            OmegaConf.select(cfg, "data.carry_low_az_abs", default=0.0) or 0.0
+        )
+        cl = _build_carry_low_mask(dataset_root, z_lo, z_hi, axy_m, az_m, az_abs)
         if len(cl) != len(win):
-            logging.info("[carry_low] 掩码对齐 %d → %d（生成端可能仍在追加）",
-                         len(cl), len(win))
+            logging.info(
+                "[carry_low] 掩码对齐 %d → %d（生成端可能仍在追加）", len(cl), len(win)
+            )
         cl = _align_mask(cl, len(win))
         rep = int(round(boost)) - 1
         parts.append(idx[cl].repeat(rep))
         logging.info(
             "[carry_low] 掩码 n=%d (%.3f%%) → 额外重复 %d 次 (+%d 帧)",
-            int(cl.sum()), 100.0 * cl.mean(), rep, int(cl.sum()) * rep)
+            int(cl.sum()),
+            100.0 * cl.mean(),
+            rep,
+            int(cl.sum()) * rep,
+        )
     if boost_e > 1:
         e_lo = float(OmegaConf.select(cfg, "data.empty_low_z_lo", default=0.850))
         e_hi = float(OmegaConf.select(cfg, "data.empty_low_z_hi", default=0.910))
         e_axy = float(OmegaConf.select(cfg, "data.empty_low_axy", default=0.05))
-        e_azd = float(OmegaConf.select(cfg, "data.empty_low_az_desc",
-                                       default=0.15) or 0.15)
+        e_azd = float(
+            OmegaConf.select(cfg, "data.empty_low_az_desc", default=0.15) or 0.15
+        )
         em = _build_empty_low_mask(dataset_root, e_lo, e_hi, e_axy, e_azd)
         if len(em) != len(win):
-            logging.info("[empty_low] 掩码对齐 %d → %d（生成端可能仍在追加）",
-                         len(em), len(win))
+            logging.info(
+                "[empty_low] 掩码对齐 %d → %d（生成端可能仍在追加）", len(em), len(win)
+            )
         em = _align_mask(em, len(win))
         rep = int(round(boost_e)) - 1
         parts.append(idx[em].repeat(rep))
         logging.info(
             "[empty_low] 掩码 n=%d (%.3f%%) → 额外重复 %d 次 (+%d 帧)",
-            int(em.sum()), 100.0 * em.mean(), rep, int(em.sum()) * rep)
+            int(em.sum()),
+            100.0 * em.mean(),
+            rep,
+            int(em.sum()) * rep,
+        )
     if boost_p > 1:
         p_lo = float(OmegaConf.select(cfg, "data.grasp_probe_z_lo", default=0.855))
         p_hi = float(OmegaConf.select(cfg, "data.grasp_probe_z_hi", default=0.885))
         p_az = float(OmegaConf.select(cfg, "data.grasp_probe_rise_az", default=0.5))
-        p_from = int(OmegaConf.select(cfg, "data.grasp_probe_from_hit",
-                                      default=1) or 1)
+        p_from = int(OmegaConf.select(cfg, "data.grasp_probe_from_hit", default=1) or 1)
         pm = _build_grasp_probe_mask(dataset_root, p_lo, p_hi, p_az, p_from)
         if len(pm) != len(win):
-            logging.info("[grasp_probe] 掩码对齐 %d → %d（生成端可能仍在追加）",
-                         len(pm), len(win))
+            logging.info(
+                "[grasp_probe] 掩码对齐 %d → %d（生成端可能仍在追加）",
+                len(pm),
+                len(win),
+            )
         pm = _align_mask(pm, len(win))
         rep = int(round(boost_p)) - 1
         parts.append(idx[pm].repeat(rep))
         logging.info(
             "[grasp_probe] 掩码(from_hit=%d) n=%d 帧 (%.3f%%) → 额外重复 %d 次 (+%d 帧)",
-            p_from, int(pm.sum()), 100.0 * pm.mean(), rep, int(pm.sum()) * rep)
+            p_from,
+            int(pm.sum()),
+            100.0 * pm.mean(),
+            rep,
+            int(pm.sum()) * rep,
+        )
     if boost_o > 1:
         texts = []
         for _a, _b in (("b3", "b8"), ("b8", "b3"), ("h3", "h8"), ("h8", "h3")):
             texts.append(
                 f"move the black cannon from {_b} to the tray, then "
-                f"move the red cannon from {_a} to {_b}")
+                f"move the red cannon from {_a} to {_b}"
+            )
             texts.append(
                 f"move the red cannon from {_b} to the tray, then "
-                f"move the black cannon from {_a} to {_b}")
+                f"move the black cannon from {_a} to {_b}"
+            )
         om = _build_task_exact_mask(dataset_root, texts)
         if len(om) != len(win):
-            logging.info("[opening_cap] 掩码对齐 %d → %d（生成端可能仍在追加）",
-                         len(om), len(win))
+            logging.info(
+                "[opening_cap] 掩码对齐 %d → %d（生成端可能仍在追加）",
+                len(om),
+                len(win),
+            )
         om = _align_mask(om, len(win))
         rep = int(round(boost_o)) - 1
         parts.append(idx[om].repeat(rep))
         logging.info(
             "[opening_cap] 整局掩码 n=%d 帧 (%.3f%%) → 额外重复 %d 次 (+%d 帧)",
-            int(om.sum()), 100.0 * om.mean(), rep, int(om.sum()) * rep)
+            int(om.sum()),
+            100.0 * om.mean(),
+            rep,
+            int(om.sum()) * rep,
+        )
     if boost_n > 1:
         nm = _build_task_contains_mask(dataset_root, nat_contains, nat_min)
         if len(nm) != len(win):
-            logging.info("[natural_cap] 掩码对齐 %d → %d（生成端可能仍在追加）",
-                         len(nm), len(win))
+            logging.info(
+                "[natural_cap] 掩码对齐 %d → %d（生成端可能仍在追加）",
+                len(nm),
+                len(win),
+            )
         nm = _align_mask(nm, len(win))
         rep = int(round(boost_n)) - 1
         parts.append(idx[nm].repeat(rep))
         logging.info(
             "[natural_cap] 整局掩码 n=%d 帧 (%.3f%%) min_idx=%d contains=%r"
             " → 额外重复 %d 次 (+%d 帧)",
-            int(nm.sum()), 100.0 * nm.mean(), nat_min, nat_contains, rep,
-            int(nm.sum()) * rep)
+            int(nm.sum()),
+            100.0 * nm.mean(),
+            nat_min,
+            nat_contains,
+            rep,
+            int(nm.sum()) * rep,
+        )
     expanded = np.concatenate(parts)
     rng.shuffle(expanded)
-    logging.info("[action_boost] frames=%d → subset len=%d",
-                 len(win), len(expanded))
+    logging.info("[action_boost] frames=%d → subset len=%d", len(win), len(expanded))
 
     # ---- 替换内层 torch DataLoader：Subset dataset + 同参重建 ----
-    outer = getattr(data_loader, "_data_loader", None)      # TorchDataLoader
-    inner = getattr(outer, "_data_loader", None)            # torch DataLoader
+    outer = getattr(data_loader, "_data_loader", None)  # TorchDataLoader
+    inner = getattr(outer, "_data_loader", None)  # torch DataLoader
     if outer is None or inner is None:
         logging.warning("[action_boost] loader 结构不符，跳过")
         return data_loader
-    subset = torch.utils.data.Subset(
-        inner.dataset, expanded.tolist())
+    subset = torch.utils.data.Subset(inner.dataset, expanded.tolist())
     sampler = inner.sampler
     if isinstance(sampler, torch.utils.data.distributed.DistributedSampler):
         sampler = torch.utils.data.distributed.DistributedSampler(
-            subset, num_replicas=sampler.num_replicas, rank=sampler.rank,
-            shuffle=True, drop_last=True)
+            subset,
+            num_replicas=sampler.num_replicas,
+            rank=sampler.rank,
+            shuffle=True,
+            drop_last=True,
+        )
     new_inner = torch.utils.data.DataLoader(
         subset,
         batch_size=inner.batch_size,
-        shuffle=False,                    # sampler 存在时 shuffle 必须为 False
+        shuffle=False,  # sampler 存在时 shuffle 必须为 False
         sampler=sampler,
         num_workers=inner.num_workers,
         multiprocessing_context=inner.multiprocessing_context,
@@ -545,7 +623,11 @@ def build_official_openpi_sft_dataloader(
         config = dataclasses.replace(
             config,
             num_workers=int(
-                OmegaConf.select(cfg, "data.num_workers", default=0 if is_genki else config.num_workers)
+                OmegaConf.select(
+                    cfg,
+                    "data.num_workers",
+                    default=0 if is_genki else config.num_workers,
+                )
             ),
             seed=int(OmegaConf.select(cfg, "actor.seed", default=config.seed)),
         )
@@ -553,7 +635,13 @@ def build_official_openpi_sft_dataloader(
 
     if is_genki:
         return _build_genkiarm_split_loader(
-            cfg, config, openpi_data_loader, world_size, rank, str(repo_id), eval_dataset
+            cfg,
+            config,
+            openpi_data_loader,
+            world_size,
+            rank,
+            str(repo_id),
+            eval_dataset,
         )
 
     data_loader = openpi_data_loader.create_data_loader(
@@ -561,8 +649,8 @@ def build_official_openpi_sft_dataloader(
     )
     if not eval_dataset:
         data_loader = _apply_action_frame_oversampling(
-            cfg, data_loader, data_paths,
-            horizon=int(config.model.action_horizon))
+            cfg, data_loader, data_paths, horizon=int(config.model.action_horizon)
+        )
     return data_loader, data_loader.data_config()
 
 
@@ -644,8 +732,12 @@ def _build_genkiarm_split_loader(
         raise ValueError("Genki split has no complete ten-step action chunks")
     data_config = config.data.create(config.assets_dirs, config.model)
     if data_config.norm_stats is None:
-        raise ValueError("Genki requires explicit training-only normalization statistics")
-    if tuple(getattr(data_config, "action_sequence_keys", ("actions",))) != ("actions",):
+        raise ValueError(
+            "Genki requires explicit training-only normalization statistics"
+        )
+    if tuple(getattr(data_config, "action_sequence_keys", ("actions",))) != (
+        "actions",
+    ):
         raise ValueError("Genki action_sequence_keys must be ('actions',)")
     dataset = official.create_torch_dataset(data_config, 10, config.model)
     dataset = official.transform_dataset(dataset, data_config)
@@ -702,7 +794,9 @@ def _build_genkiarm_split_loader(
     result.genkiarm_dataset_root = str(Path(dataset_root).resolve())
     result.genkiarm_split_manifest = str(Path(manifest).resolve())
     if eval_dataset:
-        result.genkiarm_validation_metadata = _genkiarm_validation_metadata(dataset_root, selected)
+        result.genkiarm_validation_metadata = _genkiarm_validation_metadata(
+            dataset_root, selected
+        )
     return result, data_config
 
 
@@ -734,30 +828,42 @@ def _genkiarm_validation_metadata(dataset_root: str, selected: list[int]) -> lis
         keys = [
             key
             for key in (
-                "episode_index", "frame_index", "task_index",
-                "source_episode_index", "source_frame_index",
+                "episode_index",
+                "frame_index",
+                "task_index",
+                "source_episode_index",
+                "source_frame_index",
             )
             if key in available
         ]
         for row in pq.read_table(path, columns=keys).to_pylist():
             if position in wanted:
                 target = int(row["episode_index"])
-                source_episode = int(row.get(
-                    "source_episode_index", episodes[target].get("source_episode_index", target)
-                ))
+                source_episode = int(
+                    row.get(
+                        "source_episode_index",
+                        episodes[target].get("source_episode_index", target),
+                    )
+                )
                 source_frame = int(row.get("source_frame_index", row["frame_index"]))
                 task = int(row["task_index"])
-                metadata.append({
-                    "row_index": position,
-                    "source_episode_index": source_episode,
-                    "source_frame_index": source_frame,
-                    "task_index": task,
-                    "prompt": tasks[task],
-                })
+                metadata.append(
+                    {
+                        "row_index": position,
+                        "source_episode_index": source_episode,
+                        "source_frame_index": source_frame,
+                        "task_index": task,
+                        "prompt": tasks[task],
+                    }
+                )
             position += 1
-    identities = {(m["source_episode_index"], m["source_frame_index"]) for m in metadata}
+    identities = {
+        (m["source_episode_index"], m["source_frame_index"]) for m in metadata
+    }
     if len(metadata) != len(selected) or len(identities) != len(metadata):
-        raise ValueError("Validation metadata must uniquely identify every selected start")
+        raise ValueError(
+            "Validation metadata must uniquely identify every selected start"
+        )
     if [m["row_index"] for m in metadata] != selected:
         raise ValueError("Validation metadata order disagrees with selected row order")
     return metadata

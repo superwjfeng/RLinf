@@ -318,9 +318,7 @@ def build_genkiarm_sharded_loader(data_loader, *, rank: int, world_size: int):
     if metadata is None:
         raise ValueError("Genki validation sharding requires source metadata")
     indices = list(range(rank, len(metadata), world_size))
-    result = _subset_genkiarm_validation_loader(
-        data_loader, indices, seed=int(rank)
-    )
+    result = _subset_genkiarm_validation_loader(data_loader, indices, seed=int(rank))
     result.genkiarm_shard_rank = int(rank)
     result.genkiarm_shard_world_size = int(world_size)
     result.genkiarm_full_sample_count = int(len(metadata))
@@ -368,9 +366,7 @@ def aggregate_genkiarm_validation_metrics(
     missing = [task for task, count in task_counts.items() if count == 0]
     if missing:
         raise ValueError(f"Aggregated validation is missing instructions: {missing}")
-    task_axes = {
-        task: task_axis_sums[task] / task_counts[task] for task in expected
-    }
+    task_axes = {task: task_axis_sums[task] / task_counts[task] for task in expected}
     macro_axes = torch.stack([task_axes[task] for task in expected]).mean(dim=0)
     frame_axes = torch.stack([task_axis_sums[task] for task in expected]).sum(
         dim=0
@@ -410,9 +406,7 @@ def distributed_aggregate_genkiarm_validation_metrics(
         raise RuntimeError("Distributed Genki validation requires a process group")
     world_size = torch.distributed.get_world_size(group=process_group)
     reports = [None] * world_size
-    torch.distributed.all_gather_object(
-        reports, local_report, group=process_group
-    )
+    torch.distributed.all_gather_object(reports, local_report, group=process_group)
     return aggregate_genkiarm_validation_metrics(
         reports, expected_task_ids=expected_task_ids
     )

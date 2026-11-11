@@ -88,7 +88,9 @@ def record_initial_parameters(model: torch.nn.Module, output_dir: str) -> None:
         raise ValueError("GenkiArm action expert has no trainable parameters")
     for projection in ("action_in_proj.weight", "action_out_proj.weight"):
         if not any(row["name"] == projection and row["trainable"] for row in rows):
-            raise ValueError(f"GenkiArm action projection must be trainable: {projection}")
+            raise ValueError(
+                f"GenkiArm action projection must be trainable: {projection}"
+            )
     _write_scope(rows, output_dir, "initial_parameters.json", mode="dense_sft")
 
 
@@ -104,18 +106,24 @@ def record_post_lora_parameters(model: torch.nn.Module, output_dir: str) -> None
         and "lora_" not in row["name"]
     ]
     expert_rows = [
-        row for row in rows if row["trainable"] and row["name"].startswith(_EXPERT_PREFIX)
+        row
+        for row in rows
+        if row["trainable"] and row["name"].startswith(_EXPERT_PREFIX)
     ]
     if not lora_rows:
         raise ValueError("GenkiArm LoRA run has no trainable VLM adapter parameters")
     if base_vlm_rows:
         examples = ", ".join(row["name"] for row in base_vlm_rows[:8])
-        raise ValueError(f"GenkiArm LoRA run leaves base VLM weights trainable: {examples}")
+        raise ValueError(
+            f"GenkiArm LoRA run leaves base VLM weights trainable: {examples}"
+        )
     if not expert_rows:
         raise ValueError("GenkiArm LoRA run has no trainable action expert parameters")
     for projection in ("action_in_proj.weight", "action_out_proj.weight"):
         if not any(row["name"] == projection and row["trainable"] for row in rows):
-            raise ValueError(f"GenkiArm action projection must be trainable: {projection}")
+            raise ValueError(
+                f"GenkiArm action projection must be trainable: {projection}"
+            )
     _write_scope(
         rows,
         output_dir,

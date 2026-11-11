@@ -88,29 +88,45 @@ class FSDPVlaSftWorker(FSDPSftWorker):
             )
 
     def get_eval_model_output(self, batch: Any, *, noise=None, time=None):
-        if OmegaConf.select(self.cfg, "actor.model.openpi.config_name") != "pi05_genkiarm_joint":
-            raise NotImplementedError("eval is not supported for embodied sft right now.")
+        if (
+            OmegaConf.select(self.cfg, "actor.model.openpi.config_name")
+            != "pi05_genkiarm_joint"
+        ):
+            raise NotImplementedError(
+                "eval is not supported for embodied sft right now."
+            )
         if noise is None or time is None:
             raise ValueError("Genki validation requires explicit per-start noise/time")
         with self.amp_context:
             return self.model(
-                forward_type=ForwardType.SFT, data=batch, genki_validation=True,
-                noise=noise, time=time,
+                forward_type=ForwardType.SFT,
+                data=batch,
+                genki_validation=True,
+                noise=noise,
+                time=time,
             )
 
     def get_train_model_output(self, batch: Any) -> tuple[torch.Tensor, dict[str, Any]]:
         model_kwargs = {}
-        if OmegaConf.select(self.cfg, "actor.model.openpi.config_name") == "pi05_genkiarm_joint":
+        if (
+            OmegaConf.select(self.cfg, "actor.model.openpi.config_name")
+            == "pi05_genkiarm_joint"
+        ):
             model_kwargs["use_action_chunk_loss"] = True
         with self.amp_context:
-            output = self.model(forward_type=ForwardType.SFT, data=batch, **model_kwargs)
+            output = self.model(
+                forward_type=ForwardType.SFT, data=batch, **model_kwargs
+            )
 
         if isinstance(output, torch.Tensor):
             loss = output
         else:
             loss = output["loss"]
 
-        if OmegaConf.select(self.cfg, "actor.model.openpi.config_name") == "pi05_genkiarm_joint":
+        if (
+            OmegaConf.select(self.cfg, "actor.model.openpi.config_name")
+            == "pi05_genkiarm_joint"
+        ):
             if not torch.isfinite(loss).all():
                 raise FloatingPointError("GenkiArm training loss is non-finite")
         step_metrics = {"loss": loss.detach().item()}
@@ -127,13 +143,21 @@ class FSDPVlaSftWorker(FSDPSftWorker):
 
     def optimizer_step(self):
         grad_norm, learning_rates = super().optimizer_step()
-        if OmegaConf.select(self.cfg, "actor.model.openpi.config_name") == "pi05_genkiarm_joint":
+        if (
+            OmegaConf.select(self.cfg, "actor.model.openpi.config_name")
+            == "pi05_genkiarm_joint"
+        ):
             if not torch.isfinite(torch.as_tensor(grad_norm)).all():
-                raise FloatingPointError("GenkiArm optimizer gradient norm is non-finite")
+                raise FloatingPointError(
+                    "GenkiArm optimizer gradient norm is non-finite"
+                )
         return grad_norm, learning_rates
 
     def run_eval(self, mode: str = "full"):
-        if OmegaConf.select(self.cfg, "actor.model.openpi.config_name") != "pi05_genkiarm_joint":
+        if (
+            OmegaConf.select(self.cfg, "actor.model.openpi.config_name")
+            != "pi05_genkiarm_joint"
+        ):
             return super().run_eval()
         if self.eval_data_loader is None:
             raise ValueError("GenkiArm validation requires data.val_data_paths")
@@ -154,8 +178,11 @@ class FSDPVlaSftWorker(FSDPSftWorker):
         if mode == "probe":
             loader = build_genkiarm_probe_loader(
                 loader,
-                per_instruction=int(OmegaConf.select(
-                    self.cfg, "data.validation_probe_per_instruction", default=16)),
+                per_instruction=int(
+                    OmegaConf.select(
+                        self.cfg, "data.validation_probe_per_instruction", default=16
+                    )
+                ),
                 seed=seed,
             )
         distributed = self._world_size > 1
@@ -177,7 +204,9 @@ class FSDPVlaSftWorker(FSDPSftWorker):
                 metrics = distributed_aggregate_genkiarm_validation_metrics(metrics)
         if mode == "probe":
             metrics = {
-                key.replace("val_loss", "probe_loss").replace("validation", "probe"): value
+                key.replace("val_loss", "probe_loss").replace(
+                    "validation", "probe"
+                ): value
                 for key, value in metrics.items()
             }
         return metrics
@@ -185,7 +214,10 @@ class FSDPVlaSftWorker(FSDPSftWorker):
     def save_checkpoint(self, save_path: str, step: int = 0) -> None:
         super().save_checkpoint(save_path, step)
 
-        if OmegaConf.select(self.cfg, "actor.model.openpi.config_name") == "pi05_genkiarm_joint":
+        if (
+            OmegaConf.select(self.cfg, "actor.model.openpi.config_name")
+            == "pi05_genkiarm_joint"
+        ):
             from rlinf.workers.sft.genkiarm_resume import capture_genkiarm_data_state
 
             state = capture_genkiarm_data_state(self, step=step)
@@ -220,7 +252,10 @@ class FSDPVlaSftWorker(FSDPSftWorker):
     def load_checkpoint(self, load_path: str) -> None:
         super().load_checkpoint(load_path)
 
-        if OmegaConf.select(self.cfg, "actor.model.openpi.config_name") == "pi05_genkiarm_joint":
+        if (
+            OmegaConf.select(self.cfg, "actor.model.openpi.config_name")
+            == "pi05_genkiarm_joint"
+        ):
             from rlinf.workers.sft.genkiarm_resume import restore_genkiarm_data_state
 
             state_path = os.path.join(load_path, "genki_resume.pt")

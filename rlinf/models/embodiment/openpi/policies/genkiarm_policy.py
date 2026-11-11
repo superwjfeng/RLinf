@@ -23,7 +23,9 @@ from rlinf.models.embodiment.openpi.policies.libero_policy import LiberoInputs
 def _native_vector(value: object, name: str, rank: int) -> np.ndarray:
     array = np.asarray(value)
     if array.ndim != rank or array.shape[-1] != 6:
-        raise ValueError(f"{name} must have rank {rank} and native width 6; got {array.shape}")
+        raise ValueError(
+            f"{name} must have rank {rank} and native width 6; got {array.shape}"
+        )
     if not np.isfinite(array).all():
         raise ValueError(f"{name} must contain finite values")
     return array
@@ -47,7 +49,9 @@ class GenkiArmOutputs:
     def __call__(self, data: dict) -> dict:
         actions = np.asarray(data["actions"])
         if actions.ndim != 2 or actions.shape[-1] < 6:
-            raise ValueError(f"Model actions must have rank 2 and at least 6 coordinates; got {actions.shape}")
+            raise ValueError(
+                f"Model actions must have rank 2 and at least 6 coordinates; got {actions.shape}"
+            )
         if not np.isfinite(actions).all():
             raise ValueError("Model actions must contain finite values")
         return {"actions": actions[:, :6]}

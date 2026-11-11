@@ -454,9 +454,7 @@ class FSDPModelManager:
         shim.param_groups = [
             {
                 **{k: v for k, v in group.items() if k != "params"},
-                "params": [
-                    p for p in group["params"] if isinstance(p, FlatParameter)
-                ],
+                "params": [p for p in group["params"] if isinstance(p, FlatParameter)],
             }
             for group in self.optimizer.param_groups
         ]
@@ -497,9 +495,7 @@ class FSDPModelManager:
         if swaps:
             new_by_old_id = {id(old): new for old, new in swaps}
             for group in self.optimizer.param_groups:
-                group["params"] = [
-                    new_by_old_id.get(id(p), p) for p in group["params"]
-                ]
+                group["params"] = [new_by_old_id.get(id(p), p) for p in group["params"]]
             for old, new in swaps:
                 if old in self.optimizer.state:
                     self.optimizer.state[new] = self.optimizer.state.pop(old)

@@ -377,7 +377,9 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
     def sft_forward(self, data, use_action_chunk_loss: bool = False, **kwargs):
         if kwargs.pop("genki_validation", False):
             if self.config.config_name != "pi05_genkiarm_joint":
-                raise ValueError("Genki validation is restricted to pi05_genkiarm_joint")
+                raise ValueError(
+                    "Genki validation is restricted to pi05_genkiarm_joint"
+                )
             from rlinf.workers.sft.genkiarm_eval import genkiarm_forward_loss
 
             return genkiarm_forward_loss(

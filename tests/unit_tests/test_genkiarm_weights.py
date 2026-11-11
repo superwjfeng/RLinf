@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Public base loading must restore only a proven tied embedding alias."""
+
 import pytest
 import torch
 
@@ -21,10 +22,14 @@ ALIAS = "paligemma_with_expert.paligemma.model.language_model.embed_tokens.weigh
 
 def loader():
     try:
-        from rlinf.models.embodiment.openpi.genkiarm_weights import load_genkiarm_weights
+        from rlinf.models.embodiment.openpi.genkiarm_weights import (
+            load_genkiarm_weights,
+        )
     except ImportError as exc:
         if "genkiarm_weights" in str(exc):
-            pytest.fail("Strict GenkiArm weights loader is not implemented", pytrace=False)
+            pytest.fail(
+                "Strict GenkiArm weights loader is not implemented", pytrace=False
+            )
         raise
     return load_genkiarm_weights
 
@@ -39,7 +44,9 @@ def policy(tied=True):
             parent = getattr(parent, part)
         parent.register_parameter("weight", torch.nn.Parameter(torch.zeros(4, 3)))
     if tied:
-        result.paligemma_with_expert.paligemma.model.language_model.embed_tokens.weight = result.get_parameter(CANONICAL)
+        result.paligemma_with_expert.paligemma.model.language_model.embed_tokens.weight = result.get_parameter(
+            CANONICAL
+        )
     result.register_parameter("projection", torch.nn.Parameter(torch.zeros(3)))
     return result
 
@@ -60,4 +67,7 @@ def test_non_alias_missing_tensor_is_fatal():
 
 def test_alias_requires_actual_parameter_sharing():
     with pytest.raises(ValueError, match="tied"):
-        loader()(policy(tied=False), {CANONICAL: torch.ones(4, 3), "projection": torch.ones(3)})
+        loader()(
+            policy(tied=False),
+            {CANONICAL: torch.ones(4, 3), "projection": torch.ones(3)},
+        )

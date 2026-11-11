@@ -20,7 +20,9 @@ from collections.abc import Mapping
 import torch
 
 _CANONICAL_EMBEDDING = "paligemma_with_expert.paligemma.lm_head.weight"
-_TIED_EMBEDDING_ALIAS = "paligemma_with_expert.paligemma.model.language_model.embed_tokens.weight"
+_TIED_EMBEDDING_ALIAS = (
+    "paligemma_with_expert.paligemma.model.language_model.embed_tokens.weight"
+)
 
 
 def load_genkiarm_weights(
@@ -29,7 +31,9 @@ def load_genkiarm_weights(
     """Restore the one shared embedding omitted by SafeTensors, then load strictly."""
     resolved = dict(state_dict)
     if _TIED_EMBEDDING_ALIAS not in resolved and _CANONICAL_EMBEDDING in resolved:
-        if model.get_parameter(_TIED_EMBEDDING_ALIAS) is not model.get_parameter(_CANONICAL_EMBEDDING):
+        if model.get_parameter(_TIED_EMBEDDING_ALIAS) is not model.get_parameter(
+            _CANONICAL_EMBEDDING
+        ):
             raise ValueError("The public base embedding alias must be a tied parameter")
         resolved[_TIED_EMBEDDING_ALIAS] = resolved[_CANONICAL_EMBEDDING]
     model.load_state_dict(resolved, strict=True)

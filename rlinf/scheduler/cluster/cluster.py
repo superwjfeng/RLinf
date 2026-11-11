@@ -63,7 +63,6 @@ class ClusterEnvVar(str, Enum):
     NODE_RANK = "NODE_RANK"
     """Rank of each node in the cluster."""
 
-
     COMM_NET_DEVICES = "COMM_NET_DEVICES"
     """Network devices to use for inter-node communication."""
 

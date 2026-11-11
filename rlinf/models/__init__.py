@@ -416,9 +416,7 @@ def get_model(cfg: DictConfig):
                 r=cfg.lora_rank,
                 lora_alpha=cfg.lora_rank,
                 lora_dropout=0.0,
-                target_modules=list(
-                    cfg.get("lora_target_modules", default_targets)
-                ),
+                target_modules=list(cfg.get("lora_target_modules", default_targets)),
                 init_lora_weights="gaussian",
                 ensure_weight_tying=True,
             )

@@ -63,9 +63,12 @@ def get_model(cfg: DictConfig, torch_dtype=None):
     model: OpenPi0ForRLActionPrediction = OpenPi0ForRLActionPrediction(
         actor_model_config
     )
+
     def load_state_dict(state_dict):
         if config_name == "pi05_genkiarm_joint":
-            from rlinf.models.embodiment.openpi.genkiarm_weights import load_genkiarm_weights
+            from rlinf.models.embodiment.openpi.genkiarm_weights import (
+                load_genkiarm_weights,
+            )
 
             load_genkiarm_weights(model, state_dict)
         else:
@@ -143,7 +146,9 @@ def get_model(cfg: DictConfig, torch_dtype=None):
 
     audit_dir = os.environ.get("GENKI_TRAIN_AUDIT_DIR")
     if config_name == "pi05_genkiarm_joint" and audit_dir:
-        from rlinf.models.embodiment.openpi.genkiarm_audit import record_initial_parameters
+        from rlinf.models.embodiment.openpi.genkiarm_audit import (
+            record_initial_parameters,
+        )
 
         record_initial_parameters(model, audit_dir)
     return model

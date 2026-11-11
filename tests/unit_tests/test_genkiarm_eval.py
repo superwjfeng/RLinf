@@ -434,9 +434,10 @@ def test_rank_local_metric_aggregation_matches_single_rank_evaluation():
         full["val_loss_frame_weighted"]
     )
     for task in range(5):
-        assert merged[f"validation/task_{task}/sample_count"] == full[
-            f"validation/task_{task}/sample_count"
-        ]
+        assert (
+            merged[f"validation/task_{task}/sample_count"]
+            == full[f"validation/task_{task}/sample_count"]
+        )
         assert merged[f"validation/task_{task}/loss"] == pytest.approx(
             full[f"validation/task_{task}/loss"]
         )

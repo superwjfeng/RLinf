@@ -163,7 +163,10 @@ class SFTRunner:
         self.metric_logger.finish()
 
     def _uses_genki_progress(self) -> bool:
-        return OmegaConf.select(self.cfg, "actor.model.openpi.config_name") == "pi05_genkiarm_joint"
+        return (
+            OmegaConf.select(self.cfg, "actor.model.openpi.config_name")
+            == "pi05_genkiarm_joint"
+        )
 
     def _init_genki_progress(self, *, validate_resume: bool = False) -> None:
         from rlinf.runners.genkiarm_progress import GenkiProgress
@@ -189,14 +192,20 @@ class SFTRunner:
         if progress.state["last_step"] != self.global_step:
             raise ValueError("Genki actor step and restored progress step differ")
         settings = progress.settings
-        if (settings.get("baseline_eval", False) and self.global_step == 0
-                and progress.state["base"] is None):
+        if (
+            settings.get("baseline_eval", False)
+            and self.global_step == 0
+            and progress.state["base"] is None
+        ):
             base = self.actor.run_eval(mode="full").wait()[0]
             progress.record_base(base)
-            self.metric_logger.log({f"base/{key}": value for key, value in base.items()}, 0)
+            self.metric_logger.log(
+                {f"base/{key}": value for key, value in base.items()}, 0
+            )
 
-        with tqdm(initial=self.global_step, total=self.max_steps,
-                  desc="Genki optimizer step") as bar:
+        with tqdm(
+            initial=self.global_step, total=self.max_steps, desc="Genki optimizer step"
+        ) as bar:
             while self.global_step < self.max_steps and not progress.should_stop:
                 if hasattr(self.actor, "set_global_step"):
                     self.actor.set_global_step(self.global_step)
@@ -215,24 +224,34 @@ class SFTRunner:
                             progress.record_probe(self.global_step, result)
                             namespace = "probe"
                         self.metric_logger.log(
-                            {f"{namespace}/{key}": value for key, value in result.items()},
+                            {
+                                f"{namespace}/{key}": value
+                                for key, value in result.items()
+                            },
                             self.global_step,
                         )
                     save_interval = int(self.cfg.runner.get("save_interval", -1))
-                    save_due = (save_interval > 0 and self.global_step % save_interval == 0)
+                    save_due = (
+                        save_interval > 0 and self.global_step % save_interval == 0
+                    )
                     if mode == "full" or save_due or self.global_step == self.max_steps:
+
                         def save_actor(checkpoint):
                             actor_path = checkpoint / "actor"
                             actor_path.mkdir(parents=True, exist_ok=True)
-                            self.actor.save_checkpoint(str(actor_path), self.global_step).wait()
+                            self.actor.save_checkpoint(
+                                str(actor_path), self.global_step
+                            ).wait()
 
                         progress.save(self.global_step, validation, save_actor)
                 training = {}
                 for rank_metrics in actor_metrics:
                     for key, value in rank_metrics.items():
                         training.setdefault(f"train/{key}", value)
-                timing = {f"time/{key}": value
-                          for key, value in self.timer.consume_durations().items()}
+                timing = {
+                    f"time/{key}": value
+                    for key, value in self.timer.consume_durations().items()
+                }
                 timing["time/training"] = handle.consume_duration()
                 self.metric_logger.log(training, self.global_step)
                 self.metric_logger.log(timing, self.global_step)

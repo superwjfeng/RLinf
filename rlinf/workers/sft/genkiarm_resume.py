@@ -38,15 +38,21 @@ def _identity(worker: Any) -> str:
     if not all(paths.values()):
         raise ValueError("GenkiArm resume requires explicit split and norm paths")
     binding = {
-        "files": {key: hashlib.sha256(Path(value).read_bytes()).hexdigest() for key, value in paths.items()},
+        "files": {
+            key: hashlib.sha256(Path(value).read_bytes()).hexdigest()
+            for key, value in paths.items()
+        },
         "rows": list(worker.data_loader.genkiarm_row_indices),
         "rank": worker._rank,
         "world_size": worker._world_size,
         "seed": int(worker.cfg.actor.seed),
         "micro_batch_size": int(worker.cfg.actor.micro_batch_size),
         "global_batch_size": int(worker.cfg.actor.global_batch_size),
-        "optimizer": OmegaConf.to_container(worker.cfg.actor.get("optim", {}), resolve=True)
-        if OmegaConf.is_config(worker.cfg.actor.get("optim", {})) else {},
+        "optimizer": OmegaConf.to_container(
+            worker.cfg.actor.get("optim", {}), resolve=True
+        )
+        if OmegaConf.is_config(worker.cfg.actor.get("optim", {}))
+        else {},
     }
     return hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
 
@@ -62,7 +68,9 @@ def capture_genkiarm_data_state(worker: Any, *, step: int) -> dict:
         "optimizer_steps": int(worker.optimizer_steps),
         "epoch": int(worker._data_epoch),
         "batch_offset": int(worker._data_iter_offset),
-        "loader_generator": loader.generator.get_state().clone() if loader.generator is not None else None,
+        "loader_generator": loader.generator.get_state().clone()
+        if loader.generator is not None
+        else None,
         "rng": get_rng_state(),
     }
 
