@@ -14,7 +14,9 @@
 
 """Select complete Genki chunks by source episode, validating physical row order."""
 
+import dataclasses
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -170,3 +172,224 @@ def select_genkiarm_rows(
             range(starts[target], starts[target] + max(0, counts[target] - horizon + 1))
         )
     return result
+
+
+@dataclasses.dataclass(frozen=True)
+class GenkiArmV3Selection:
+    """Episode and row selection from one pinned LeRobot v3 dataset."""
+
+    repo_id: str
+    revision: str
+    episode_ids: tuple[int, ...]
+    absolute_start_indices: tuple[int, ...]
+    usable_lengths: tuple[int, ...]
+
+
+def _scalar_float(value: Any, label: str) -> float:
+    if isinstance(value, (list, tuple)):
+        if len(value) != 1:
+            raise ValueError(f"{label} must be scalar")
+        value = value[0]
+    elif hasattr(value, "tolist"):
+        value = value.tolist()
+        if isinstance(value, list):
+            if len(value) != 1:
+                raise ValueError(f"{label} must be scalar")
+            value = value[0]
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{label} must be numeric") from error
+    if not math.isfinite(result):
+        raise ValueError(f"{label} must be finite")
+    return result
+
+
+def normalize_lerobot_tasks(tasks: Any) -> dict[int, str]:
+    """Normalize LeRobot task metadata across v2 mappings and v3 DataFrames."""
+    if isinstance(tasks, dict):
+        if all(isinstance(key, int) for key in tasks):
+            return {int(key): str(value) for key, value in tasks.items()}
+        if all(isinstance(value, int) for value in tasks.values()):
+            return {int(index): str(task) for task, index in tasks.items()}
+        raise ValueError("Task mapping must contain integer indexes")
+
+    columns = getattr(tasks, "columns", None)
+    if columns is None or "task_index" not in columns:
+        raise TypeError("Task metadata must be a mapping or a task_index DataFrame")
+    if "task" in columns:
+        pairs = zip(tasks["task"], tasks["task_index"], strict=True)
+    else:
+        pairs = ((task, index) for task, index in tasks["task_index"].items())
+    result: dict[int, str] = {}
+    for task, index in pairs:
+        task_index = _integer(int(index), "task_index")
+        if task_index in result:
+            raise ValueError("Task metadata contains duplicate task_index values")
+        result[task_index] = str(task)
+    return result
+
+
+def _v3_video_length(episode: dict, video_key: str, fps: float) -> int:
+    prefix = f"videos/{video_key}/"
+    start = _scalar_float(episode[prefix + "from_timestamp"], prefix + "from_timestamp")
+    end = _scalar_float(episode[prefix + "to_timestamp"], prefix + "to_timestamp")
+    duration_frames = (end - start) * fps
+    length = round(duration_frames)
+    if length < 0 or not math.isclose(duration_frames, length, abs_tol=1e-3):
+        raise ValueError(f"{video_key} duration is not an integral frame count")
+    return int(length)
+
+
+def select_genkiarm_v3_rows(
+    metadata: Any, manifest_path: str, split: str, horizon: int
+) -> GenkiArmV3Selection:
+    """Return safe v3 start rows without manufacturing missing observations.
+
+    H10 actions may extend beyond the available video tail because only the
+    current frame is observed. A start is rejected only when its current frame
+    is absent from either camera or its complete action horizon crosses the
+    episode boundary.
+    """
+    if split not in ("train", "val"):
+        raise ValueError("split must be 'train' or 'val'")
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
+        raise ValueError("horizon must be a positive integer")
+
+    manifest = _loads(Path(manifest_path).read_text())
+    train = _ids(manifest, ("train_episode_ids", "train_ids"))
+    val = _ids(manifest, ("validation_episode_ids", "val_ids"))
+    if set(train) & set(val):
+        raise ValueError("Train and validation episodes overlap")
+
+    info = metadata.info
+    if info.get("codebase_version") != "v3.0":
+        raise ValueError("GenkiArm v3 loader requires codebase_version='v3.0'")
+    if manifest.get("codebase_version") != "v3.0":
+        raise ValueError("GenkiArm manifest requires codebase_version='v3.0'")
+    repo_id = manifest.get("repo_id")
+    revision = manifest.get("revision")
+    if not isinstance(repo_id, str) or not repo_id:
+        raise ValueError("GenkiArm manifest requires repo_id")
+    if not isinstance(revision, str) or len(revision) < 7:
+        raise ValueError("GenkiArm manifest requires a pinned revision")
+    if manifest.get("rate_hz") != int(metadata.fps):
+        raise ValueError("GenkiArm manifest fps disagrees with dataset metadata")
+    if int(manifest.get("action_horizon", -1)) != horizon:
+        raise ValueError("GenkiArm manifest action horizon disagrees with loader")
+
+    episodes = list(metadata.episodes or [])
+    if not episodes:
+        raise ValueError("No LeRobot v3 episodes are available")
+    by_id: dict[int, dict] = {}
+    position = 0
+    for episode in episodes:
+        episode_index = _integer(int(episode["episode_index"]), "episode_index")
+        length = _integer(int(episode["length"]), "length")
+        start = _integer(int(episode["dataset_from_index"]), "dataset_from_index")
+        end = _integer(int(episode["dataset_to_index"]), "dataset_to_index")
+        if episode_index in by_id or length == 0:
+            raise ValueError("Duplicate or empty episode metadata")
+        if start != position or end != start + length:
+            raise ValueError("LeRobot v3 episode boundaries are not contiguous")
+        by_id[episode_index] = episode
+        position = end
+    if set(by_id) != set(range(int(metadata.total_episodes))):
+        raise ValueError("LeRobot v3 episode indexes must be contiguous from zero")
+    if position != int(metadata.total_frames):
+        raise ValueError("LeRobot v3 metadata total_frames disagrees with episodes")
+
+    expected = manifest.get("expected", {})
+    if expected:
+        if int(expected.get("episodes", -1)) != int(metadata.total_episodes):
+            raise ValueError("GenkiArm manifest expected episode count changed")
+        if int(expected.get("source_frames", -1)) != int(metadata.total_frames):
+            raise ValueError("GenkiArm manifest expected source frame count changed")
+
+    selected_ids = train if split == "train" else val
+    if not set(selected_ids).issubset(by_id):
+        raise ValueError("Split references an unknown source episode")
+    ordered_ids = sorted(
+        selected_ids,
+        key=lambda episode_index: int(by_id[episode_index]["dataset_from_index"]),
+    )
+    video_keys = tuple(sorted(metadata.video_keys))
+    if not video_keys:
+        raise ValueError("LeRobot v3 dataset has no video observations")
+    expected_gaps = manifest.get("trailing_wrist_frame_gaps")
+    if expected_gaps is not None:
+        wrist_key = "observation.images.wrist"
+        if wrist_key not in video_keys:
+            raise ValueError("GenkiArm wrist video is missing")
+        actual_gaps = {}
+        for gap_episode_index, gap_episode in by_id.items():
+            wrist_length = _v3_video_length(gap_episode, wrist_key, metadata.fps)
+            gap = int(gap_episode["length"]) - wrist_length
+            if gap:
+                actual_gaps[str(gap_episode_index)] = gap
+        normalized_expected = {
+            str(_integer(int(index), "trailing wrist gap episode")): _integer(
+                int(gap), "trailing wrist gap"
+            )
+            for index, gap in expected_gaps.items()
+        }
+        if actual_gaps != normalized_expected:
+            raise ValueError(
+                "GenkiArm trailing wrist gaps changed: "
+                f"expected {normalized_expected}, got {actual_gaps}"
+            )
+    starts: list[int] = []
+    usable_lengths: list[int] = []
+    for episode_index in ordered_ids:
+        episode = by_id[episode_index]
+        length = int(episode["length"])
+        video_lengths = [
+            _v3_video_length(episode, key, metadata.fps) for key in video_keys
+        ]
+        usable_length = min([length, *video_lengths])
+        last_start = min(usable_length - 1, length - horizon)
+        count = max(0, last_start + 1)
+        episode_from = int(episode["dataset_from_index"])
+        starts.extend(range(episode_from, episode_from + count))
+        usable_lengths.append(usable_length)
+
+    if expected:
+        count_key = f"complete_horizon_{horizon}_starts"
+        expected_split = expected.get("train" if split == "train" else "validation", {})
+        if count_key in expected_split:
+            expected_count = int(expected_split[count_key])
+            if len(starts) != expected_count:
+                raise ValueError(
+                    f"GenkiArm {split} expected {expected_count} complete H{horizon} "
+                    f"starts, got {len(starts)}"
+                )
+
+    return GenkiArmV3Selection(
+        repo_id=repo_id,
+        revision=revision,
+        episode_ids=tuple(ordered_ids),
+        absolute_start_indices=tuple(starts),
+        usable_lengths=tuple(usable_lengths),
+    )
+
+
+def absolute_to_relative_indices(
+    dataset: Any, absolute_indices: tuple[int, ...]
+) -> tuple[int, ...]:
+    """Translate source-global row indexes to a filtered LeRobotDataset subset."""
+    mapping = getattr(dataset, "_absolute_to_relative_idx", None)
+    if mapping is None:
+        absolute_column = getattr(dataset, "hf_dataset", {})["index"]
+        mapping = {
+            int(absolute.item() if hasattr(absolute, "item") else absolute): relative
+            for relative, absolute in enumerate(absolute_column)
+        }
+    result = []
+    for absolute in absolute_indices:
+        try:
+            result.append(int(mapping[absolute]))
+        except KeyError as error:
+            raise ValueError(
+                f"Selected row {absolute} is absent from filtered dataset"
+            ) from error
+    return tuple(result)

@@ -18,6 +18,7 @@ import copy
 import json
 import random
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -740,3 +741,202 @@ def test_vlm_trend_batch_video_metadata_stays_nested_per_sample():
     assert metadata[0][0].total_num_frames == 5
     assert metadata[0][0].frames_indices == [0, 1, 2, 3, 4]
     assert metadata[1][1].total_num_frames == 5
+
+
+def _genki_v3_episode(
+    *,
+    episode_index: int,
+    dataset_from_index: int,
+    length: int,
+    video_lengths: tuple[int, int],
+    fps: int = 30,
+) -> dict:
+    global_length, wrist_length = video_lengths
+    return {
+        "episode_index": episode_index,
+        "length": length,
+        "dataset_from_index": dataset_from_index,
+        "dataset_to_index": dataset_from_index + length,
+        "videos/observation.images.global/from_timestamp": 0.0,
+        "videos/observation.images.global/to_timestamp": global_length / fps,
+        "videos/observation.images.wrist/from_timestamp": 0.0,
+        "videos/observation.images.wrist/to_timestamp": wrist_length / fps,
+    }
+
+
+def test_genkiarm_v3_selection_keeps_only_real_observation_frames(tmp_path):
+    from rlinf.data.datasets.openpi_rlinf.genkiarm_split import (
+        select_genkiarm_v3_rows,
+    )
+
+    manifest_path = tmp_path / "dataset-v3.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "repo_id": "Diking2000/genkiarm-chinese-chess",
+                "revision": "0123456789abcdef",
+                "codebase_version": "v3.0",
+                "rate_hz": 30,
+                "action_horizon": 10,
+                "train_episode_ids": [0],
+                "validation_episode_ids": [1],
+                "expected": {
+                    "episodes": 2,
+                    "source_frames": 35,
+                    "train": {"complete_horizon_10_starts": 11},
+                    "validation": {"complete_horizon_10_starts": 5},
+                },
+            }
+        )
+    )
+    metadata = SimpleNamespace(
+        info={"codebase_version": "v3.0"},
+        fps=30,
+        total_episodes=2,
+        total_frames=35,
+        video_keys=("observation.images.global", "observation.images.wrist"),
+        episodes=[
+            _genki_v3_episode(
+                episode_index=0,
+                dataset_from_index=0,
+                length=20,
+                video_lengths=(20, 20),
+            ),
+            _genki_v3_episode(
+                episode_index=1,
+                dataset_from_index=20,
+                length=15,
+                video_lengths=(15, 5),
+            ),
+        ],
+    )
+
+    train = select_genkiarm_v3_rows(metadata, str(manifest_path), "train", 10)
+    validation = select_genkiarm_v3_rows(metadata, str(manifest_path), "val", 10)
+
+    assert train.episode_ids == (0,)
+    assert train.absolute_start_indices == tuple(range(11))
+    assert train.usable_lengths == (20,)
+    assert validation.episode_ids == (1,)
+    assert validation.absolute_start_indices == tuple(range(20, 25))
+    assert validation.usable_lengths == (5,)
+
+
+def test_genkiarm_v3_selection_rejects_stale_expected_counts(tmp_path):
+    from rlinf.data.datasets.openpi_rlinf.genkiarm_split import (
+        select_genkiarm_v3_rows,
+    )
+
+    manifest_path = tmp_path / "dataset-v3.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "repo_id": "Diking2000/genkiarm-chinese-chess",
+                "revision": "0123456789abcdef",
+                "codebase_version": "v3.0",
+                "rate_hz": 30,
+                "action_horizon": 10,
+                "train_episode_ids": [0],
+                "validation_episode_ids": [1],
+                "expected": {
+                    "episodes": 2,
+                    "source_frames": 35,
+                    "train": {"complete_horizon_10_starts": 10},
+                    "validation": {"complete_horizon_10_starts": 5},
+                },
+            }
+        )
+    )
+    metadata = SimpleNamespace(
+        info={"codebase_version": "v3.0"},
+        fps=30,
+        total_episodes=2,
+        total_frames=35,
+        video_keys=("observation.images.global", "observation.images.wrist"),
+        episodes=[
+            _genki_v3_episode(
+                episode_index=0,
+                dataset_from_index=0,
+                length=20,
+                video_lengths=(20, 20),
+            ),
+            _genki_v3_episode(
+                episode_index=1,
+                dataset_from_index=20,
+                length=15,
+                video_lengths=(15, 5),
+            ),
+        ],
+    )
+
+    with pytest.raises(ValueError, match="expected 10 complete H10 starts, got 11"):
+        select_genkiarm_v3_rows(metadata, str(manifest_path), "train", 10)
+
+
+def test_genkiarm_v3_task_mapping_normalizes_dataframe():
+    import pandas as pd
+
+    from rlinf.data.datasets.openpi_rlinf.genkiarm_split import (
+        normalize_lerobot_tasks,
+    )
+
+    tasks = pd.DataFrame(
+        {"task_index": [0, 2]},
+        index=["move e3 to e4", "capture e5 with d5"],
+    )
+    assert normalize_lerobot_tasks(tasks) == {
+        0: "move e3 to e4",
+        2: "capture e5 with d5",
+    }
+
+
+def test_genkiarm_v3_selection_rejects_changed_wrist_tail(tmp_path):
+    from rlinf.data.datasets.openpi_rlinf.genkiarm_split import (
+        select_genkiarm_v3_rows,
+    )
+
+    manifest_path = tmp_path / "dataset-v3.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "repo_id": "Diking2000/genkiarm-chinese-chess",
+                "revision": "0123456789abcdef",
+                "codebase_version": "v3.0",
+                "rate_hz": 30,
+                "action_horizon": 10,
+                "train_episode_ids": [0],
+                "validation_episode_ids": [1],
+                "trailing_wrist_frame_gaps": {"1": 9},
+                "expected": {
+                    "episodes": 2,
+                    "source_frames": 35,
+                    "train": {"complete_horizon_10_starts": 11},
+                    "validation": {"complete_horizon_10_starts": 5},
+                },
+            }
+        )
+    )
+    metadata = SimpleNamespace(
+        info={"codebase_version": "v3.0"},
+        fps=30,
+        total_episodes=2,
+        total_frames=35,
+        video_keys=("observation.images.global", "observation.images.wrist"),
+        episodes=[
+            _genki_v3_episode(
+                episode_index=0,
+                dataset_from_index=0,
+                length=20,
+                video_lengths=(20, 20),
+            ),
+            _genki_v3_episode(
+                episode_index=1,
+                dataset_from_index=20,
+                length=15,
+                video_lengths=(15, 5),
+            ),
+        ],
+    )
+
+    with pytest.raises(ValueError, match="wrist gaps changed"):
+        select_genkiarm_v3_rows(metadata, str(manifest_path), "val", 10)

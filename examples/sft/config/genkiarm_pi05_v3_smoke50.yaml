@@ -1,0 +1,30 @@
+defaults:
+  - genkiarm_pi05_pilot
+  - _self_
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: "0-7"
+
+runner:
+  logger:
+    experiment_name: pi05-genki-lerobot-v3-smoke50
+    logger_backends: []
+  max_epochs: -1
+  max_steps: 50
+  val_check_interval: -1
+  save_interval: 50
+  genkiarm:
+    stage: smoke
+    baseline_eval: false
+    probe_interval: -1
+    full_validation_interval: -1
+    early_stop: false
+
+actor:
+  global_batch_size: 8
+  micro_batch_size: 1
+  optim:
+    lr_warmup_steps: 10
+    total_training_steps: 50

@@ -705,31 +705,24 @@ def _build_genkiarm_split_loader(
     dataset_root: str,
     eval_dataset: bool,
 ) -> tuple[Any, Any]:
-    """Build one finite Genki epoch through the official OpenPI loader wrappers.
-
-    Select starts after the common temporal dataset and transforms are created;
-    future targets still come from the full same-episode trajectory. Only start
-    positions enter the subset, so neither validation episodes nor incomplete
-    targets can enter training. The inherited worker controls sampler epochs.
-    """
-    import torch
-
+    """Build a finite GenkiArm epoch for native v3 or legacy v2.1 data."""
     from rlinf.data.datasets.openpi_rlinf.genkiarm_split import select_genkiarm_rows
 
     manifest = OmegaConf.select(cfg, "data.split_manifest", default=None)
     if not manifest:
         raise ValueError("Genki requires data.split_manifest")
+    dataset_format = str(
+        OmegaConf.select(cfg, "data.dataset_format", default="v3")
+    ).lower()
+    if dataset_format not in ("v2.1", "v3"):
+        raise ValueError("Genki data.dataset_format must be v2.1 or v3")
     if int(cfg.actor.model.action_dim) != 6:
         raise ValueError("Genki requires six native robot action dimensions")
     if int(config.model.action_horizon) != 10 or int(config.model.action_dim) != 32:
         raise ValueError("Genki requires horizon 10 and internal action width 32")
     if world_size < 1 or rank < 0 or rank >= world_size:
         raise ValueError("Genki distributed rank/world_size is invalid")
-    selected = select_genkiarm_rows(
-        dataset_root, str(manifest), "val" if eval_dataset else "train", 10
-    )
-    if not selected:
-        raise ValueError("Genki split has no complete ten-step action chunks")
+
     data_config = config.data.create(config.assets_dirs, config.model)
     if data_config.norm_stats is None:
         raise ValueError(
@@ -739,9 +732,132 @@ def _build_genkiarm_split_loader(
         "actions",
     ):
         raise ValueError("Genki action_sequence_keys must be ('actions',)")
-    dataset = official.create_torch_dataset(data_config, 10, config.model)
-    dataset = official.transform_dataset(dataset, data_config)
-    subset = torch.utils.data.Subset(dataset, selected)
+
+    absolute_selected: tuple[int, ...] | None = None
+    source_episode_ids: tuple[int, ...] | None = None
+    usable_lengths: tuple[int, ...] | None = None
+    if dataset_format == "v3":
+        dataset, selection, selected = _create_genkiarm_v3_dataset(
+            dataset_root,
+            str(manifest),
+            eval_dataset=eval_dataset,
+        )
+        absolute_selected = selection.absolute_start_indices
+        source_episode_ids = selection.episode_ids
+        usable_lengths = selection.usable_lengths
+    else:
+        selected = select_genkiarm_rows(
+            dataset_root, str(manifest), "val" if eval_dataset else "train", 10
+        )
+        if not selected:
+            raise ValueError("Genki split has no complete ten-step action chunks")
+        dataset = official.create_torch_dataset(data_config, 10, config.model)
+        dataset = official.transform_dataset(dataset, data_config)
+
+    return _finish_genkiarm_loader(
+        cfg=cfg,
+        config=config,
+        official=official,
+        world_size=world_size,
+        rank=rank,
+        dataset_root=dataset_root,
+        manifest=manifest,
+        dataset=dataset,
+        selected=selected,
+        data_config=data_config,
+        eval_dataset=eval_dataset,
+        dataset_format=dataset_format,
+        absolute_selected=absolute_selected,
+        source_episode_ids=source_episode_ids,
+        usable_lengths=usable_lengths,
+    )
+
+
+def _create_genkiarm_v3_dataset(
+    dataset_root: str,
+    manifest_path: str,
+    *,
+    eval_dataset: bool,
+) -> tuple[Any, Any, list[int]]:
+    """Create a v3 dataset filtered to one split and H10-safe start rows."""
+    import json
+    from pathlib import Path
+
+    from lerobot.datasets.lerobot_dataset import (
+        CODEBASE_VERSION,
+        LeRobotDataset,
+        LeRobotDatasetMetadata,
+    )
+
+    from rlinf.data.datasets.openpi_rlinf.genkiarm_split import (
+        absolute_to_relative_indices,
+        select_genkiarm_v3_rows,
+    )
+
+    if CODEBASE_VERSION != "v3.0":
+        raise RuntimeError(
+            "Genki direct v3 loading requires a LeRobot build with codebase v3.0"
+        )
+    root = Path(dataset_root).resolve()
+    if not (root / "meta" / "info.json").is_file():
+        raise FileNotFoundError(f"Missing LeRobot v3 metadata: {root}")
+    manifest = json.loads(Path(manifest_path).read_text())
+    repo_id = manifest["repo_id"]
+    metadata = LeRobotDatasetMetadata(repo_id, root=root, revision="v3.0")
+    selection = select_genkiarm_v3_rows(
+        metadata, manifest_path, "val" if eval_dataset else "train", 10
+    )
+    if not selection.absolute_start_indices:
+        raise ValueError("Genki split has no complete ten-step action chunks")
+    expected_features = {"action", "observation.state"}
+    expected_features.update({"observation.images.global", "observation.images.wrist"})
+    missing_features = expected_features - set(metadata.features)
+    if missing_features:
+        raise ValueError(
+            f"Genki v3 dataset is missing features {sorted(missing_features)}"
+        )
+    dataset = LeRobotDataset(
+        repo_id,
+        root=root,
+        episodes=list(selection.episode_ids),
+        revision="v3.0",
+        delta_timestamps={"action": [index / metadata.fps for index in range(10)]},
+        video_backend="pyav",
+    )
+    selected = absolute_to_relative_indices(dataset, selection.absolute_start_indices)
+    return dataset, selection, selected
+
+
+def _finish_genkiarm_loader(
+    *,
+    cfg: Any,
+    config: Any,
+    official: Any,
+    world_size: int,
+    rank: int,
+    dataset_root: str,
+    manifest: str,
+    dataset: Any,
+    selected: list[int] | tuple[int, ...],
+    data_config: Any,
+    eval_dataset: bool,
+    dataset_format: str,
+    absolute_selected: tuple[int, ...] | None,
+    source_episode_ids: tuple[int, ...] | None,
+    usable_lengths: tuple[int, ...] | None,
+) -> tuple[Any, Any]:
+    """Wrap a split dataset in deterministic epoch and sharding controls."""
+    import hashlib
+    import json
+    from pathlib import Path
+
+    import torch
+
+    if not selected:
+        raise ValueError("Genki split has no complete ten-step action chunks")
+    if dataset_format == "v3":
+        dataset = official.transform_dataset(dataset, data_config)
+    subset = torch.utils.data.Subset(dataset, list(selected))
     sampler = None
     if not eval_dataset:
         sampler = torch.utils.data.distributed.DistributedSampler(
@@ -755,11 +871,8 @@ def _build_genkiarm_split_loader(
     local_batch_size = 1 if eval_dataset else int(cfg.actor.micro_batch_size)
     if local_batch_size < 1:
         raise ValueError("Genki local batch size must be positive")
-    # OpenPI's PyTorch loader still calls jax.process_count() unconditionally.
-    # On an 8-rank MUSA host, initializing the JAX CPU backend in every rank can
-    # exhaust the container's thread budget. This loader uses PyTorch tensors
-    # only, so the JAX runtime is not needed; scope the topology answer to this
-    # synchronous constructor and restore upstream behavior immediately.
+    # OpenPI's PyTorch loader calls jax.process_count() unconditionally. This
+    # loader only uses PyTorch and must not initialize JAX on all eight MUSA ranks.
     jax_process_count = official.jax.process_count
     official.jax.process_count = lambda: 1
     try:
@@ -777,27 +890,85 @@ def _build_genkiarm_split_loader(
     epoch_batches = len(epoch_loader.torch_loader)
     if epoch_batches == 0:
         raise ValueError("Genki split cannot form one complete local training batch")
-    # Official TorchDataLoader otherwise repeats epochs forever. A finite limit
-    # lets the inherited worker call sampler.set_epoch before the next iterator.
     epoch_loader._num_batches = epoch_batches
-    import hashlib
-    import json
-    from pathlib import Path
 
     result = official.DataLoaderImpl(data_config, epoch_loader)
     result.sampler = epoch_loader.torch_loader.sampler
     result.dataset = subset
     result.genkiarm_row_indices = tuple(selected)
     result.genkiarm_row_order_sha256 = hashlib.sha256(
-        json.dumps(selected, separators=(",", ":")).encode()
+        json.dumps(list(selected), separators=(",", ":")).encode()
     ).hexdigest()
     result.genkiarm_dataset_root = str(Path(dataset_root).resolve())
     result.genkiarm_split_manifest = str(Path(manifest).resolve())
+    result.genkiarm_dataset_format = dataset_format
+    result.genkiarm_absolute_row_indices = absolute_selected
+    result.genkiarm_source_episode_ids = source_episode_ids
+    result.genkiarm_usable_lengths = usable_lengths
     if eval_dataset:
-        result.genkiarm_validation_metadata = _genkiarm_validation_metadata(
-            dataset_root, selected
-        )
+        if dataset_format == "v3":
+            if absolute_selected is None:
+                raise ValueError("Validated v3 loader is missing absolute row indices")
+            result.genkiarm_validation_metadata = _genkiarm_v3_validation_metadata(
+                dataset_root, absolute_selected
+            )
+        else:
+            result.genkiarm_validation_metadata = _genkiarm_validation_metadata(
+                dataset_root, list(selected)
+            )
     return result, data_config
+
+
+def _genkiarm_v3_validation_metadata(
+    dataset_root: str, selected: tuple[int, ...]
+) -> list[dict]:
+    """Return source identities for v3 validation rows selected by global index."""
+    from pathlib import Path
+
+    import pyarrow.parquet as pq
+
+    root = Path(dataset_root)
+    wanted = set(selected)
+    if len(wanted) != len(selected):
+        raise ValueError("Validation row selection contains duplicates")
+    rows: dict[int, dict] = {}
+    for path in sorted((root / "data").rglob("*.parquet")):
+        table = pq.read_table(
+            path,
+            columns=["index", "episode_index", "frame_index", "task_index"],
+        )
+        for row in table.to_pylist():
+            row_index = int(row["index"])
+            if row_index in rows:
+                raise ValueError("Duplicate LeRobot v3 global row index")
+            if row_index in wanted:
+                rows[row_index] = row
+    if set(rows) != wanted:
+        missing = sorted(wanted - set(rows))
+        raise ValueError(f"Validation rows are absent from v3 data: {missing[:5]}")
+    tasks = {
+        int(row["task_index"]): str(row["task"])
+        for row in pq.read_table(root / "meta/tasks.parquet").to_pylist()
+    }
+    metadata = []
+    for row_index in selected:
+        row = rows[row_index]
+        task_index = int(row["task_index"])
+        metadata.append(
+            {
+                "row_index": row_index,
+                "source_episode_index": int(row["episode_index"]),
+                "source_frame_index": int(row["frame_index"]),
+                "task_index": task_index,
+                "prompt": tasks[task_index],
+            }
+        )
+    identities = {
+        (item["source_episode_index"], item["source_frame_index"]) for item in metadata
+    }
+    if len(identities) != len(metadata):
+        raise ValueError("Validation metadata does not uniquely identify rows")
+    return metadata
 
 
 def _genkiarm_validation_metadata(dataset_root: str, selected: list[int]) -> list[dict]:

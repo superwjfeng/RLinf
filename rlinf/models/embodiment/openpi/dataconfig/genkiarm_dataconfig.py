@@ -28,7 +28,7 @@ from rlinf.models.embodiment.openpi.policies import genkiarm_policy
 
 @dataclasses.dataclass(frozen=True)
 class LeRobotGenkiArmDataConfig(LeRobotLiberoDataConfig):
-    """Reuse the two-camera repack contract with native six-axis targets."""
+    """Use native LeRobot v3 names with two cameras and six-axis targets."""
 
     def create(
         self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig
@@ -38,8 +38,22 @@ class LeRobotGenkiArmDataConfig(LeRobotLiberoDataConfig):
                 "GenkiArm uses absolute native positions; extra delta transforms are forbidden"
             )
         config = super().create(assets_dirs, model_config)
+        repack_transform = _transforms.Group(
+            inputs=[
+                _transforms.RepackTransform(
+                    {
+                        "observation/image": "observation.images.global",
+                        "observation/wrist_image": "observation.images.wrist",
+                        "observation/state": "observation.state",
+                        "actions": "action",
+                        "prompt": "task",
+                    }
+                )
+            ]
+        )
         return dataclasses.replace(
             config,
+            repack_transforms=repack_transform,
             use_quantile_norm=True,
             action_sequence_keys=("actions",),
             data_transforms=_transforms.Group(

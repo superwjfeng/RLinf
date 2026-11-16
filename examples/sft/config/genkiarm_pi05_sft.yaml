@@ -34,9 +34,10 @@ runner:
     early_stop: false
 
 data:
-  train_data_paths: "/project/data/canonical_v21"
-  val_data_paths: "/project/data/canonical_v21"
-  split_manifest: "/project/data/splits.json"
+  train_data_paths: "/project/data/source"
+  val_data_paths: "/project/data/source"
+  dataset_format: "v3"
+  split_manifest: "/project/manifests/dataset_v3.json"
   num_workers: 0
   validation_seed: 20261109
   validation_probe_per_instruction: 16
@@ -67,7 +68,7 @@ actor:
       use_dsrl: false
       use_rlt: false
     openpi_data:
-      norm_stats_path: "/project/data/norm_train/norm_stats.json"
+      norm_stats_path: "/project/data/norm_v3/norm_stats.json"
   optim:
     lr: 8.0e-6
     adam_beta1: 0.9
