@@ -1,0 +1,17 @@
+defaults:
+  - genkiarm_pi05_lora_formal
+  - _self_
+
+data:
+  train_data_paths: "/project/data/source"
+  val_data_paths: "/project/data/source"
+  dataset_format: "v3"
+  split_manifest: "/project/manifests/dataset_v3.json"
+
+actor:
+  model:
+    is_lora: true
+    openpi:
+      train_expert_only: true
+    openpi_data:
+      norm_stats_path: "/project/data/norm_v3/norm_stats.json"
