@@ -20,6 +20,8 @@ import asyncio
 import importlib.util
 import sys
 import time
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
@@ -982,3 +984,170 @@ def test_delay_metrics_report_every_sample():
 
     assert metrics.tolist() == pytest.approx([0.03, 0.03])
     assert env.insert_delay_metrics().numel() == 0
+
+
+class _GenkiValidationLoader:
+    def __init__(self, task_ids):
+        self.genkiarm_validation_metadata = [
+            {
+                "task_index": task,
+                "prompt": f"task-{task}",
+                "source_episode_index": index,
+                "source_frame_index": 0,
+            }
+            for index, task in enumerate(task_ids)
+        ]
+        data = [
+            {"actions": torch.zeros(10, 32), "value": float(task * 10)}
+            for task in task_ids
+        ]
+        self._data_loader = SimpleNamespace(
+            torch_loader=torch.utils.data.DataLoader(data, batch_size=1),
+            _num_batches=len(data),
+        )
+
+    def __iter__(self):
+        return iter(self._data_loader.torch_loader)
+
+
+class _GenkiValidationPolicy(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.ones(()))
+
+    def forward(self, *, data, **kwargs):
+        loss = torch.full((1, 10, 32), 1e6)
+        loss[:, :, :6] = data["value"] + torch.arange(1.0, 7.0)
+        return loss
+
+
+def _genki_validation_worker(loader, *, rank=0, world_size=1):
+    from rlinf.workers.sft.fsdp_vla_sft_worker import FSDPVlaSftWorker
+
+    worker = SimpleNamespace(
+        cfg=OmegaConf.create(
+            {
+                "actor": {"model": {"openpi": {"config_name": "pi05_genkiarm_joint"}}},
+                "data": {"validation_seed": 42, "validation_probe_per_instruction": 16},
+            }
+        ),
+        model=_GenkiValidationPolicy(),
+        amp_context=nullcontext(),
+        worker_timer=nullcontext,
+        eval_data_loader=loader,
+        eval_batch_size=1,
+        _rank=rank,
+        _world_size=world_size,
+    )
+    worker.get_eval_model_output = partial(
+        FSDPVlaSftWorker.get_eval_model_output, worker
+    )
+    return worker
+
+
+@pytest.mark.parametrize("mode,samples", [("full", 24), ("probe", 16)])
+@pytest.mark.parametrize("task", [0, 7])
+def test_genkiarm_worker_uses_global_loader_instruction_ids(mode, samples, task):
+    from rlinf.workers.sft.fsdp_vla_sft_worker import FSDPVlaSftWorker
+
+    worker = _genki_validation_worker(_GenkiValidationLoader([task] * 24))
+    report = FSDPVlaSftWorker.run_eval(worker, mode=mode)
+    prefix = "validation" if mode == "full" else "probe"
+    score = "val_loss" if mode == "full" else "probe_loss"
+    assert report[score] == pytest.approx(task * 10 + 3.5)
+    assert report[f"{prefix}_samples"] == samples
+    assert report[f"{prefix}/instruction_count"] == 1
+    assert report[f"{prefix}/task_{task}/sample_count"] == samples
+
+
+@pytest.mark.parametrize("mode", ["full", "probe"])
+@pytest.mark.parametrize(
+    "task_ids,expected_ids,rank,macro,full_samples,probe_samples,full_weighted,probe_weighted",
+    [
+        ([0] * 24, (0,), 0, 3.5, 24, 16, 3.5, 3.5),
+        ([0] * 31 + [7], (0, 7), 1, 38.5, 32, 17, 5.6875, 129.5 / 17),
+    ],
+)
+def test_genkiarm_worker_aggregates_global_instructions_across_eight_ranks(
+    monkeypatch,
+    mode,
+    task_ids,
+    expected_ids,
+    rank,
+    macro,
+    full_samples,
+    probe_samples,
+    full_weighted,
+    probe_weighted,
+):
+    from rlinf.workers.sft import genkiarm_eval
+    from rlinf.workers.sft.fsdp_vla_sft_worker import FSDPVlaSftWorker
+
+    loader = _GenkiValidationLoader(task_ids)
+    selected = loader
+    if mode == "probe":
+        selected = genkiarm_eval.build_genkiarm_probe_loader(
+            loader, per_instruction=16, seed=42, expected_task_ids=expected_ids
+        )
+    shards = [
+        genkiarm_eval.build_genkiarm_sharded_loader(selected, rank=rank, world_size=8)
+        for rank in range(8)
+    ]
+    reports = [
+        genkiarm_eval.evaluate_genkiarm_flow_loss(
+            _GenkiValidationPolicy(),
+            shard,
+            num_batches=len(shard.genkiarm_validation_metadata),
+            seed=42,
+            expected_task_ids=expected_ids,
+            require_all_tasks=False,
+        )
+        for shard in shards
+    ]
+
+    def all_gather_object(output, local_report, group=None):
+        assert local_report == reports[rank]
+        output[:] = reports
+
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group=None: 8)
+    monkeypatch.setattr(torch.distributed, "get_rank", lambda group=None: rank)
+    monkeypatch.setattr(torch.distributed, "all_gather_object", all_gather_object)
+    worker = _genki_validation_worker(loader, rank=rank, world_size=8)
+    report = FSDPVlaSftWorker.run_eval(worker, mode=mode)
+    prefix = "validation" if mode == "full" else "probe"
+    score = "val_loss" if mode == "full" else "probe_loss"
+    samples = full_samples if mode == "full" else probe_samples
+    weighted = full_weighted if mode == "full" else probe_weighted
+    assert report[score] == pytest.approx(macro)
+    assert report[f"{score}_frame_weighted"] == pytest.approx(weighted)
+    assert report[f"{prefix}_samples"] == samples
+    assert report[f"{prefix}/instruction_count"] == len(expected_ids)
+    assert report[f"{prefix}/ranks"] == 8
+
+
+@pytest.mark.parametrize("expected", [{}, {"expected_task_ids": (0, 7)}])
+def test_genkiarm_probe_keeps_global_instruction_coverage(expected):
+    from rlinf.workers.sft.genkiarm_eval import build_genkiarm_probe_loader
+
+    loader = _GenkiValidationLoader([0] * 24)
+    with pytest.raises(ValueError, match="instruction"):
+        build_genkiarm_probe_loader(loader, per_instruction=16, seed=42, **expected)
+
+
+def test_genkiarm_rank_aggregation_rejects_missing_global_instruction():
+    from rlinf.workers.sft.genkiarm_eval import (
+        aggregate_genkiarm_validation_metrics,
+        evaluate_genkiarm_flow_loss,
+    )
+
+    report = evaluate_genkiarm_flow_loss(
+        _GenkiValidationPolicy(),
+        _GenkiValidationLoader([0] * 3),
+        num_batches=3,
+        seed=42,
+        expected_task_ids=(0, 7),
+        require_all_tasks=False,
+    )
+    with pytest.raises(ValueError, match="missing instructions"):
+        aggregate_genkiarm_validation_metrics([report], expected_task_ids=(0, 7))

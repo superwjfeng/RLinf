@@ -632,6 +632,13 @@ def build_official_openpi_sft_dataloader(
             seed=int(OmegaConf.select(cfg, "actor.seed", default=config.seed)),
         )
         _validate_openpi_rlinf_model_shape(model_cfg, config)
+    elif is_genki:
+        config = dataclasses.replace(
+            config,
+            num_workers=int(
+                OmegaConf.select(cfg, "data.num_workers", default=config.num_workers)
+            ),
+        )
 
     if is_genki:
         return _build_genkiarm_split_loader(

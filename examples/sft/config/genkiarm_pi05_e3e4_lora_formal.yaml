@@ -1,0 +1,17 @@
+defaults:
+  - genkiarm_pi05_v3_lora_formal
+  - _self_
+
+data:
+  train_data_paths: "/project/data/source_e3e4"
+  val_data_paths: "/project/data/source_e3e4"
+  dataset_format: "v3"
+  split_manifest: "/project/manifests/dataset_e3e4_v3.json"
+  num_workers: 0
+
+actor:
+  micro_batch_size: 4
+  global_batch_size: 32
+  model:
+    openpi_data:
+      norm_stats_path: "/project/data/derived/norm_e3e4_v3/norm_stats.json"

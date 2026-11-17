@@ -940,3 +940,63 @@ def test_genkiarm_v3_selection_rejects_changed_wrist_tail(tmp_path):
 
     with pytest.raises(ValueError, match="wrist gaps changed"):
         select_genkiarm_v3_rows(metadata, str(manifest_path), "val", 10)
+
+
+@pytest.mark.parametrize(
+    ("configured_workers", "expected_workers"), [(None, 0), (0, 0), (2, 2), (4, 4)]
+)
+def test_genkiarm_official_openpi_loader_honors_num_workers(
+    monkeypatch, tmp_path, configured_workers, expected_workers
+):
+    official = pytest.importorskip("openpi.training.data_loader")
+    from openpi.training.config import DataConfig
+
+    from rlinf.data.datasets.openpi_rlinf import official_sft_data_loader as adapter
+    from rlinf.models.embodiment.openpi.dataconfig.genkiarm_dataconfig import (
+        LeRobotGenkiArmDataConfig,
+    )
+
+    # Keep config selection and the real TorchDataLoader; replace dataset and
+    # tokenizer asset preparation so this regression needs no downloaded data.
+    monkeypatch.setattr(
+        LeRobotGenkiArmDataConfig,
+        "create",
+        lambda self, assets_dirs, model_config: DataConfig(norm_stats={}),
+    )
+    selection = SimpleNamespace(
+        absolute_start_indices=(0, 1, 2, 3),
+        episode_ids=(0,),
+        usable_lengths=(4,),
+    )
+    dataset = torch.utils.data.TensorDataset(torch.arange(4))
+    monkeypatch.setattr(
+        adapter,
+        "_create_genkiarm_v3_dataset",
+        lambda *args, **kwargs: (dataset, selection, [0, 1, 2, 3]),
+    )
+    data = {"dataset_format": "v3", "split_manifest": str(tmp_path / "split.json")}
+    if configured_workers is not None:
+        data["num_workers"] = configured_workers
+    cfg = DictConfig(
+        {
+            "data": data,
+            "actor": {
+                "micro_batch_size": 1,
+                "seed": 20261109,
+                "model": {
+                    "model_type": "openpi",
+                    "model_path": str(tmp_path),
+                    "action_dim": 6,
+                    "openpi": {"config_name": "pi05_genkiarm_joint"},
+                },
+            },
+        }
+    )
+
+    loader, _ = adapter.build_official_openpi_sft_dataloader(
+        cfg, world_size=1, rank=0, data_paths=str(tmp_path)
+    )
+    torch_loader = loader._data_loader.torch_loader
+    assert isinstance(loader._data_loader, official.TorchDataLoader)
+    assert torch_loader.num_workers == expected_workers
+    assert torch_loader.sampler.seed == 0

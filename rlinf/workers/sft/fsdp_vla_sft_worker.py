@@ -174,6 +174,11 @@ class FSDPVlaSftWorker(FSDPSftWorker):
         if mode not in ("full", "probe"):
             raise ValueError("Genki validation mode must be full or probe")
         loader = self.eval_data_loader
+        metadata = getattr(loader, "genkiarm_validation_metadata", None)
+        if not metadata:
+            raise ValueError("Genki validation requires global instruction metadata")
+        # Preserve the full task set before selecting a probe or rank-local shard.
+        expected_task_ids = tuple(sorted({int(row["task_index"]) for row in metadata}))
         seed = int(OmegaConf.select(self.cfg, "data.validation_seed", default=12345))
         if mode == "probe":
             loader = build_genkiarm_probe_loader(
@@ -184,6 +189,7 @@ class FSDPVlaSftWorker(FSDPSftWorker):
                     )
                 ),
                 seed=seed,
+                expected_task_ids=expected_task_ids,
             )
         distributed = self._world_size > 1
         if distributed:
@@ -197,11 +203,14 @@ class FSDPVlaSftWorker(FSDPSftWorker):
                 loader,
                 num_batches=batches,
                 seed=seed,
+                expected_task_ids=expected_task_ids,
                 forward_fn=self.get_eval_model_output,
                 require_all_tasks=not distributed,
             )
             if distributed:
-                metrics = distributed_aggregate_genkiarm_validation_metrics(metrics)
+                metrics = distributed_aggregate_genkiarm_validation_metrics(
+                    metrics, expected_task_ids=expected_task_ids
+                )
         if mode == "probe":
             metrics = {
                 key.replace("val_loss", "probe_loss").replace(

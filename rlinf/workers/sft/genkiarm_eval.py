@@ -214,7 +214,7 @@ def evaluate_genkiarm_flow_loss(
             module.training = training
         random.setstate(python_rng)
         np.random.set_state(numpy_rng)
-    expected = set(int(task) for task in expected_task_ids)
+    expected = {int(task) for task in expected_task_ids}
     unexpected = set(counts) - expected
     if unexpected:
         raise ValueError(
@@ -289,7 +289,9 @@ def _subset_genkiarm_validation_loader(data_loader, indices, *, seed):
     return result
 
 
-def build_genkiarm_probe_loader(data_loader, *, per_instruction: int, seed: int):
+def build_genkiarm_probe_loader(
+    data_loader, *, per_instruction: int, seed: int, expected_task_ids=(0, 1, 2, 3, 4)
+):
     """Clone validation wrappers over a fixed, globally instruction-balanced subset."""
     if per_instruction <= 0:
         raise ValueError("Probe samples per instruction must be positive")
@@ -300,8 +302,12 @@ def build_genkiarm_probe_loader(data_loader, *, per_instruction: int, seed: int)
         groups.setdefault(int(row["task_index"]), []).append(
             (hashlib.sha256(identity.encode()).digest(), index)
         )
-    if set(groups) != set(range(5)):
-        raise ValueError("Probe requires all five instructions")
+    expected = {int(task) for task in expected_task_ids}
+    if set(groups) != expected:
+        raise ValueError(
+            f"Probe instruction coverage mismatch: got {sorted(groups)}, "
+            f"expected {sorted(expected)}"
+        )
     indices = sorted(
         index
         for group in groups.values()
@@ -345,7 +351,7 @@ def aggregate_genkiarm_validation_metrics(
             raise ValueError("Validation ranks disagree on horizon")
         if float(report["validation_samples"]) <= 0:
             raise ValueError("Every validation rank must process at least one sample")
-    task_counts = {task: 0 for task in expected}
+    task_counts = dict.fromkeys(expected, 0)
     task_axis_sums = {
         task: torch.zeros(action_dims, dtype=torch.float64) for task in expected
     }
