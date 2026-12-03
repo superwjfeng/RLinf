@@ -45,6 +45,13 @@ class MUSAGPUManager(AcceleratorManager):
             pymtml.mtmlLibraryShutDown()
             return device_count
         except Exception:
+            try:
+                import torch
+
+                if torch.musa.is_available():
+                    return torch.musa.device_count()
+            except Exception:
+                pass
             return 0
         finally:
             if initialized:
@@ -76,6 +83,13 @@ class MUSAGPUManager(AcceleratorManager):
             else:
                 return "UNKNOWN"
         except Exception:
+            try:
+                import torch
+
+                if torch.musa.is_available() and torch.musa.device_count() > 0:
+                    return torch.musa.get_device_properties(0).name
+            except Exception:
+                pass
             return "UNKNOWN"
         finally:
             if initialized:
