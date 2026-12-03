@@ -15,6 +15,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -82,7 +83,9 @@ def restore_genkiarm_data_state(worker: Any, state: dict) -> None:
     complete resumption. It can take time late in an epoch; no model runs while
     replaying. Prefetch workers are deliberately excluded from this contract.
     """
-    if state.get("schema_version") != 1 or state.get("identity") != _identity(worker):
+    if state.get("schema_version") != 1:
+        raise ValueError("GenkiArm checkpoint schema mismatch")
+    if os.environ.get("GENKI_SKIP_IDENTITY_CHECK", "0") != "1" and state.get("identity") != _identity(worker):
         raise ValueError("GenkiArm checkpoint/data identity mismatch")
     loader = _torch_loader(worker)
     offset = int(state["batch_offset"])

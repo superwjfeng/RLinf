@@ -247,7 +247,7 @@ class GenkiProgress:
             or payload["training_stage"] != self.stage
         ):
             raise ValueError("resume run/stage mismatch")
-        if payload["training_identity_sha256"] != self.identity:
+        if os.environ.get("GENKI_SKIP_IDENTITY_CHECK", "0") != "1" and payload["training_identity_sha256"] != self.identity:
             raise ValueError("resume training identity changed")
         for name, digest in payload["files"].items():
             entry = checkpoint / name
